@@ -40,9 +40,24 @@ const CLIENTS = [
   { id: "claude-code", label: "Claude Code" },
   { id: "cursor", label: "Cursor" },
   { id: "cline", label: "Cline" },
+  { id: "codex", label: "Codex CLI" },
   { id: "hermes", label: "Hermes" },
   { id: "openclaw", label: "OpenClaw" },
 ];
+
+let _apiKeyRevealTimer = null;
+let _loginUrlRevealTimer = null;
+
+function _clearRevealTimers() {
+  if (_apiKeyRevealTimer) {
+    clearTimeout(_apiKeyRevealTimer);
+    _apiKeyRevealTimer = null;
+  }
+  if (_loginUrlRevealTimer) {
+    clearTimeout(_loginUrlRevealTimer);
+    _loginUrlRevealTimer = null;
+  }
+}
 
 export async function render(root) {
   root.innerHTML = `
@@ -69,8 +84,10 @@ export async function render(root) {
       <div id="cfg-filename" class="panel-sub"></div>
       <pre id="cfg-body" class="code-block">Loading…</pre>
       <p class="dim" style="margin-top: 8px; font-size: 12px;">
-        The <code>GETBASED_TOKEN</code> placeholder needs your read-only token from
-        <em>getbased → Settings → Data → Agent Access</em>. Everything else is filled in.
+        Generated snippets set <code>GETBASED_STACK_MANAGED=1</code> so secrets stay in
+        <code>~/.config/getbased/env</code> instead of your client config. Store your
+        Agent Access credentials with <code>getbased-stack connect &lt;client&gt; --setup 'gbsetup_v1_…'</code>
+        from <em>getbased → Settings → Agent Access</em>.
       </p>
     </section>
 
@@ -98,6 +115,7 @@ function _copyBtn(value, label = "copy") {
 
 async function loadEnv(root) {
   const body = root.querySelector("#env-body");
+  _clearRevealTimers();
   try {
     const e = await j("/api/mcp/env");
     body.innerHTML = `
@@ -119,12 +137,17 @@ async function loadEnv(root) {
       </div>
       <div class="kv-k" title="Where the MCP will send agent-access requests when your AI client provides a GETBASED_TOKEN.">GETBASED_GATEWAY</div>
       <div class="kv-v"><code>${esc(e.getbased_gateway)}</code> ${_copyBtn(e.getbased_gateway)}</div>
-      <div class="kv-k" title="The MCP reads GETBASED_TOKEN from the env of whatever launches it (Claude Desktop, Hermes, Claude Code, etc). This row reflects the dashboard's own env — i.e. what a locally-spawned MCP would inherit. Normally the token lives in your AI client's MCP config block, not here.">GETBASED_TOKEN</div>
-      <div class="kv-v">${e.getbased_token_present ? '<span class="badge ok">set</span>' : '<span class="badge warn" title="Empty in the dashboard\'s env. This is expected when running locally without the sync gateway — the token normally lives in your AI client\'s MCP config block, not here.">configure in your client\'s MCP env</span>'}</div>
+      <div class="kv-k" title="The MCP reads GETBASED_TOKEN from the shared getbased env file (when GETBASED_STACK_MANAGED=1) or from the launching client's env. This row reflects the dashboard's own env.">GETBASED_TOKEN</div>
+      <div class="kv-v">${e.getbased_token_present ? '<span class="badge ok">set</span>' : '<span class="badge warn" title="Empty in the dashboard\'s env. Run getbased-stack connect or configure it in your client\'s MCP env.">not set in dashboard env</span>'}</div>
+      <div class="kv-k" title="Context encryption key used by getbased-mcp to decrypt Agent Access payloads locally. Never sent to the relay.">GETBASED_AGENT_CONTEXT_KEY</div>
+      <div class="kv-v">${e.getbased_agent_context_key_present ? '<span class="badge ok">set</span>' : '<span class="badge warn" title="Empty in the dashboard\'s env. Required to decrypt encrypted Agent Access payloads.">not set in dashboard env</span>'}</div>
+      <div class="kv-k" title="When set to 1, getbased binaries load defaults from ~/.config/getbased/env automatically.">GETBASED_STACK_MANAGED</div>
+      <div class="kv-v">${e.getbased_stack_managed ? '<span class="badge ok">1 (shared env active)</span>' : '<span class="badge dim">unset</span>'}</div>
       <div class="kv-k" title="Filesystem path to the getbased_mcp Python module. Useful when debugging package-version mismatches.">MCP module</div>
       <div class="kv-v"><code>${esc(e.mcp_module_path)}</code></div>
     `;
     _wireMiniCopy(body);
+    _wireEnvSecretHandlers(body);
   } catch (err) {
     body.innerHTML = `<p class="err">${esc(err.message)}</p>`;
   }
@@ -201,24 +224,18 @@ function _maskKey(n) {
   return "\u2022".repeat(Math.max(8, n));
 }
 
-function wireHandlers(root) {
-  root.querySelector("#refresh-env").addEventListener("click", () => loadEnv(root));
-  root.querySelector("#client-picker").addEventListener("change", () => loadConfig(root));
-
-  // API key show/copy — re-bound every render since loadEnv rewrites
-  // the panel. `revealedAt` drives auto-remask; 15s feels right for
-  // "glance, paste, hide" without being annoying if the user wanted
-  // longer.
-  const revealBtn = root.querySelector("#reveal-api-key");
-  const copyKeyBtn = root.querySelector("#copy-api-key");
-  const keyEl = root.querySelector("#api-key-value");
-  let revealTimer = null;
+function _wireEnvSecretHandlers(body) {
+  // Re-bound every time loadEnv() rewrites #env-body so clicking Refresh
+  // keeps the show/copy buttons wired and cancels any stale remask timers.
+  const revealBtn = body.querySelector("#reveal-api-key");
+  const copyKeyBtn = body.querySelector("#copy-api-key");
+  const keyEl = body.querySelector("#api-key-value");
   if (revealBtn && keyEl) {
     revealBtn.addEventListener("click", async () => {
       if (revealBtn.textContent === "hide") {
         keyEl.textContent = _maskKey(32);
         revealBtn.textContent = "show";
-        if (revealTimer) { clearTimeout(revealTimer); revealTimer = null; }
+        if (_apiKeyRevealTimer) { clearTimeout(_apiKeyRevealTimer); _apiKeyRevealTimer = null; }
         return;
       }
       try {
@@ -226,11 +243,11 @@ function wireHandlers(root) {
         if (!key) { keyEl.textContent = "(empty — rag never started?)"; return; }
         keyEl.textContent = key;
         revealBtn.textContent = "hide";
-        if (revealTimer) clearTimeout(revealTimer);
-        revealTimer = setTimeout(() => {
+        if (_apiKeyRevealTimer) clearTimeout(_apiKeyRevealTimer);
+        _apiKeyRevealTimer = setTimeout(() => {
           keyEl.textContent = _maskKey(32);
           revealBtn.textContent = "show";
-          revealTimer = null;
+          _apiKeyRevealTimer = null;
         }, 15_000);
       } catch (err) {
         keyEl.textContent = `(error: ${err.message})`;
@@ -246,10 +263,9 @@ function wireHandlers(root) {
         const prev = copyKeyBtn.textContent;
         copyKeyBtn.textContent = "copied ✓";
         setTimeout(() => (copyKeyBtn.textContent = prev), 1200);
-      } catch (err) {
+      } catch {
         // Fall back to alert/modal — clipboard blocked in insecure
         // context (http non-localhost) or user denied permission.
-        const { showAlert } = await import("../modals.js");
         await showAlert("Copy failed — reveal the key and select it manually.", { tone: "error" });
       }
     });
@@ -259,10 +275,9 @@ function wireHandlers(root) {
   // the masked/reveal/copy pattern the key row established. The URL is
   // as sensitive as the key itself (anyone with it is signed in), so
   // same 15s auto-remask window.
-  const revealUrlBtn = root.querySelector("#reveal-login-url");
-  const copyUrlBtn = root.querySelector("#copy-login-url");
-  const urlEl = root.querySelector("#login-url-value");
-  let urlRevealTimer = null;
+  const revealUrlBtn = body.querySelector("#reveal-login-url");
+  const copyUrlBtn = body.querySelector("#copy-login-url");
+  const urlEl = body.querySelector("#login-url-value");
   async function _buildLoginUrl() {
     const key = await _fetchApiKey();
     if (!key) return "";
@@ -273,7 +288,7 @@ function wireHandlers(root) {
       if (revealUrlBtn.textContent === "hide") {
         urlEl.textContent = _maskKey(40);
         revealUrlBtn.textContent = "show";
-        if (urlRevealTimer) { clearTimeout(urlRevealTimer); urlRevealTimer = null; }
+        if (_loginUrlRevealTimer) { clearTimeout(_loginUrlRevealTimer); _loginUrlRevealTimer = null; }
         return;
       }
       try {
@@ -281,11 +296,11 @@ function wireHandlers(root) {
         if (!url) { urlEl.textContent = "(no key — rag never started?)"; return; }
         urlEl.textContent = url;
         revealUrlBtn.textContent = "hide";
-        if (urlRevealTimer) clearTimeout(urlRevealTimer);
-        urlRevealTimer = setTimeout(() => {
+        if (_loginUrlRevealTimer) clearTimeout(_loginUrlRevealTimer);
+        _loginUrlRevealTimer = setTimeout(() => {
           urlEl.textContent = _maskKey(40);
           revealUrlBtn.textContent = "show";
-          urlRevealTimer = null;
+          _loginUrlRevealTimer = null;
         }, 15_000);
       } catch (err) {
         urlEl.textContent = `(error: ${err.message})`;
@@ -302,11 +317,16 @@ function wireHandlers(root) {
         copyUrlBtn.textContent = "copied ✓";
         setTimeout(() => (copyUrlBtn.textContent = prev), 1200);
       } catch {
-        const { showAlert } = await import("../modals.js");
         await showAlert("Copy failed — reveal the URL and select it manually.", { tone: "error" });
       }
     });
   }
+}
+
+function wireHandlers(root) {
+  root.querySelector("#refresh-env").addEventListener("click", () => loadEnv(root));
+  root.querySelector("#client-picker").addEventListener("change", () => loadConfig(root));
+
   // Guard against rapid double-clicks spawning two MCP subprocesses
   // concurrently — each spawn is ~500ms and pays a startup cost, so
   // letting users queue them up achieves nothing useful.

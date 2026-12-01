@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import stat
 import tempfile
 import zipfile
 from contextlib import contextmanager
@@ -20,13 +21,106 @@ log = logging.getLogger("lens.ingest")
 # File loaders — heavy deps are imported lazily so the lens core doesn't pull them
 SUPPORTED_EXTS = {".txt", ".md", ".markdown", ".rst", ".json", ".pdf", ".docx"}
 
+MAX_FILE_BYTES = 100 * 1024 * 1024  # 100 MB — a research PDF fits; zip bombs don't
+MAX_ZIP_EXTRACT_BYTES = 256 * 1024 * 1024  # 256 MB total uncompressed cap per archive
+MAX_ZIP_FILES = 10_000
+_ZIP_READ_CHUNK = 64 * 1024
+
+
+def _safe_extract_zip(
+    zip_path: Path,
+    target_dir: Path,
+    *,
+    outer_root: Path | None = None,
+    max_total_bytes: int | None = None,
+    max_total_files: int | None = None,
+) -> tuple[int, int]:
+    """Safely extract `zip_path` into `target_dir` with zip-slip, symlink,
+    entry-count, and uncompressed-byte (zip-bomb) guards.
+
+    Returns ``(entry_count, extracted_bytes)`` so callers expanding multiple
+    archives in one ingest can enforce a cumulative extraction budget.
+    """
+    target_abs = target_dir.resolve()
+    outer_abs = outer_root.resolve() if outer_root is not None else None
+    bytes_cap = MAX_ZIP_EXTRACT_BYTES if max_total_bytes is None else max_total_bytes
+    files_cap = MAX_ZIP_FILES if max_total_files is None else max_total_files
+
+    with zipfile.ZipFile(zip_path) as zf:
+        infos = zf.infolist()
+        if len(infos) > files_cap:
+            raise RuntimeError(f"Zip archive exceeds {files_cap} entries")
+
+        declared_total = 0
+        validated: list[tuple[zipfile.ZipInfo, Path]] = []
+        for info in infos:
+            # Reject symlinks inside archives — even if their path is inside
+            # target_dir, following them during extraction or later reads could
+            # read/write outside the sandbox.
+            mode = info.external_attr >> 16
+            if stat.S_ISLNK(mode):
+                raise RuntimeError(f"Unsafe symlink entry in zip: {info.filename}")
+
+            dest = (target_abs / info.filename).resolve()
+            # zip-slip guard. Path.relative_to catches both absolute and
+            # parent-walking entries without prefix-match off-by-one bugs.
+            try:
+                dest.relative_to(target_abs)
+            except ValueError as e:
+                raise RuntimeError(f"Unsafe zip entry: {info.filename}") from e
+            if outer_abs is not None:
+                try:
+                    dest.relative_to(outer_abs)
+                except ValueError as e:
+                    raise RuntimeError(f"Zip entry escapes root: {info.filename}") from e
+
+            if not info.is_dir():
+                if info.file_size > MAX_FILE_BYTES:
+                    raise RuntimeError(
+                        f"Zip entry {info.filename!r} exceeds {MAX_FILE_BYTES // (1024 * 1024)} MB cap"
+                    )
+                declared_total += info.file_size
+                if declared_total > bytes_cap:
+                    raise RuntimeError(
+                        f"Zip archive exceeds {MAX_ZIP_EXTRACT_BYTES // (1024 * 1024)} MB uncompressed cap"
+                    )
+            validated.append((info, dest))
+
+        # Stream-extract while enforcing actual byte caps so forged zip headers
+        # cannot bypass the declared-size check above.
+        extracted_total = 0
+        for info, dest in validated:
+            if info.is_dir():
+                dest.mkdir(parents=True, exist_ok=True)
+                continue
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            file_written = 0
+            with zf.open(info, "r") as src, dest.open("wb") as out:
+                while True:
+                    chunk = src.read(_ZIP_READ_CHUNK)
+                    if not chunk:
+                        break
+                    file_written += len(chunk)
+                    extracted_total += len(chunk)
+                    if file_written > MAX_FILE_BYTES:
+                        raise RuntimeError(
+                            f"Zip entry {info.filename!r} exceeds {MAX_FILE_BYTES // (1024 * 1024)} MB cap"
+                        )
+                    if extracted_total > bytes_cap:
+                        raise RuntimeError(
+                            f"Zip archive exceeds {MAX_ZIP_EXTRACT_BYTES // (1024 * 1024)} MB uncompressed cap"
+                        )
+                    out.write(chunk)
+
+        return len(infos), extracted_total
+
 
 @contextmanager
 def _expand_zip_if_needed(source: Path):
     """Yield the real path to walk. If `source` is a .zip, extract to a
     temp dir and yield that; cleanup happens when the context closes.
-    Otherwise yield `source` unchanged. Rejects absolute paths and ".."
-    components inside the archive to prevent zip-slip writes outside tmp.
+    Otherwise yield `source` unchanged. Rejects absolute paths, ".."
+    components, symlinks, and zip bombs.
     """
     if not (source.is_file() and source.suffix.lower() == ".zip"):
         yield source
@@ -34,23 +128,9 @@ def _expand_zip_if_needed(source: Path):
 
     with tempfile.TemporaryDirectory(prefix="lens-zip-") as tmp:
         tmp_path = Path(tmp).resolve()
-        with zipfile.ZipFile(source) as zf:
-            for member in zf.namelist():
-                # zip-slip guard. Path.is_relative_to catches both absolute
-                # and parent-walking entries without the prefix-match off-by-one
-                # that str.startswith has (e.g. /tmp/lens-zip-abc would match
-                # /tmp/lens-zip-abc-evil/x under naive prefix matching).
-                target = (tmp_path / member).resolve()
-                try:
-                    target.relative_to(tmp_path)
-                except ValueError:
-                    raise RuntimeError(f"Unsafe zip entry: {member}")
-            zf.extractall(tmp_path)
+        _safe_extract_zip(source, tmp_path)
         log.info("Extracted zip %s into %s", source.name, tmp_path)
         yield tmp_path
-
-
-MAX_FILE_BYTES = 100 * 1024 * 1024  # 100 MB — a research PDF fits; zip bombs don't
 
 
 def _read_text(path: Path) -> str:
@@ -74,7 +154,7 @@ def _read_text(path: Path) -> str:
         except ImportError:
             raise RuntimeError(
                 "PDF ingest requires pypdf. Install lens with: pip install 'getbased-rag[pdf]'"
-            )
+            ) from None
         reader = PdfReader(str(path))
         return "\n\n".join(page.extract_text() or "" for page in reader.pages)
     if suffix == ".docx":
@@ -82,8 +162,8 @@ def _read_text(path: Path) -> str:
             import docx  # type: ignore
         except ImportError:
             raise RuntimeError(
-                "DOCX ingest requires python-docx. Install lens with: pip install 'getbased-lens[docx]'"
-            )
+                "DOCX ingest requires python-docx. Install lens with: pip install 'getbased-rag[docx]'"
+            ) from None
         doc = docx.Document(str(path))
         return "\n\n".join(p.text for p in doc.paragraphs)
     raise RuntimeError(f"Unsupported file type: {suffix}")
@@ -105,7 +185,12 @@ def _expand_zips_in_dir(root: Path) -> None:
     """
     if not root.is_dir():
         return
-    zips = list(root.rglob("*.zip"))
+    zips = sorted(
+        (p for p in root.rglob("*") if p.is_file() and p.suffix.lower() == ".zip"),
+        key=str,
+    )
+    remaining_bytes = MAX_ZIP_EXTRACT_BYTES
+    remaining_files = MAX_ZIP_FILES
     for zip_path in zips:
         if not zip_path.is_file():
             continue
@@ -114,32 +199,29 @@ def _expand_zips_in_dir(root: Path) -> None:
         target_dir = zip_path.parent / f"_zip_{zip_path.stem}"
         if target_dir.exists():
             continue
-        root_abs = root.resolve()
+        if remaining_bytes <= 0 or remaining_files <= 0:
+            log.warning(
+                "Skipping %s: cumulative zip extraction budget exhausted",
+                zip_path.name,
+            )
+            continue
         try:
             target_dir.mkdir(parents=True, exist_ok=False)
-            target_abs = target_dir.resolve()
-            with zipfile.ZipFile(zip_path) as zf:
-                for member in zf.namelist():
-                    dest = (target_abs / member).resolve()
-                    # zip-slip guard — entries must land inside the
-                    # per-zip target, not leak out via "../".
-                    try:
-                        dest.relative_to(target_abs)
-                    except ValueError:
-                        raise RuntimeError(f"Unsafe zip entry: {member}")
-                    # And must stay inside the overall ingest root too
-                    # (defence in depth; redundant given the per-zip
-                    # check but cheap).
-                    try:
-                        dest.relative_to(root_abs)
-                    except ValueError:
-                        raise RuntimeError(f"Zip entry escapes root: {member}")
-                zf.extractall(target_abs)
+            entry_count, extracted_bytes = _safe_extract_zip(
+                zip_path,
+                target_dir,
+                outer_root=root,
+                max_total_bytes=remaining_bytes,
+                max_total_files=remaining_files,
+            )
+            remaining_bytes = max(0, remaining_bytes - extracted_bytes)
+            remaining_files = max(0, remaining_files - entry_count)
             log.info(
-                "Expanded %s → %s (%d entries)",
+                "Expanded %s → %s (%d entries, %d bytes)",
                 zip_path.name,
                 target_dir.name,
-                len(zipfile.ZipFile(zip_path).namelist()),
+                entry_count,
+                extracted_bytes,
             )
             zip_path.unlink()
         except (zipfile.BadZipFile, RuntimeError, OSError) as e:

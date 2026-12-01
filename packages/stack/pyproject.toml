@@ -44,3 +44,4 @@ getbased_agent_stack = ["systemd/*.service"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra -q"
+asyncio_default_fixture_loop_scope = "function"

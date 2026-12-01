@@ -73,7 +73,7 @@ getbased-stack init --yes --local-only
 
 The wizard (~30 seconds):
 
-1. Prompts for your `GETBASED_TOKEN` and `GETBASED_AGENT_CONTEXT_KEY` when you opt into Agent Access (skip if you don't use Agent Access; `--yes` skips prompts)
+1. Accepts your private `--setup gbsetup_v1_...` code from **Settings → Agent Access** (or `--local-only` to skip Agent Access; existing credentials are kept automatically on re-runs)
 2. Generates a rag API key if one doesn't exist
 3. Writes `~/.config/getbased/env` (mode 0600) — the shared config file
 4. Installs systemd user units for rag + dashboard, enables them, starts them

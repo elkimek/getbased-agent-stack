@@ -66,9 +66,15 @@ def serve(
             port=cfg.port,
             reload=True,
             factory=True,
+            access_log=False,
         )
     else:
-        uvicorn.run(create_app(cfg), host=cfg.host, port=cfg.port)
+        uvicorn.run(
+            create_app(cfg),
+            host=cfg.host,
+            port=cfg.port,
+            access_log=False,
+        )
 
 
 @app.command()

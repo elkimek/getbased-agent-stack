@@ -38,6 +38,7 @@ Your mnemonic never leaves your browser. The gateway receives only an encrypted 
 |---|---|
 | `getbased_lab_context` | Full lab summary with biomarkers, context cards, supplements, goals. Pass `profile` to target a specific profile. |
 | `getbased_section` | Get a specific section (e.g. hormones, lipids) or list all available sections |
+| `getbased_wearables_series` | Read opted-in wearable daily-values series (`7`, `30`, or `90` days) and optionally filter to one metric |
 | `getbased_list_profiles` | List available profiles |
 | `knowledge_search` | Semantic search across the active library on your knowledge base (requires the local knowledge server). Returns relevant passages with source attribution. |
 | `knowledge_list_libraries` | List all knowledge base libraries and show which is active |

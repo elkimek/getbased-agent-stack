@@ -133,42 +133,52 @@ async function runIngest(fd, onSuccess) {
     const decoder = new TextDecoder();
     let buffer = "";
 
+    const handleLine = (line) => {
+      if (!line) return;
+      let evt;
+      try { evt = JSON.parse(line); } catch { return; }
+      if (evt.event === "start") {
+        total = evt.total || 0;
+        _pillUpdate({
+          status: total ? `Preparing ${total} excerpts…` : "Preparing…",
+          rate: "",
+          index: 0,
+          total: total || 1,
+        });
+      } else if (evt.event === "embed") {
+        const index = evt.index || 0;
+        const t = evt.total || total;
+        const elapsedSec = (performance.now() - t0) / 1000;
+        const rate = elapsedSec > 0 ? (index / elapsedSec).toFixed(1) : "0.0";
+        _pillUpdate({
+          status: evt.source || "",
+          rate: `${rate}/s`,
+          index,
+          total: t,
+        });
+      } else if (evt.event === "result") {
+        final = evt;
+      } else if (evt.event === "error") {
+        errorMsg = evt.message || "ingest failed";
+      }
+    };
+
     while (true) {
       const { value, done } = await reader.read();
-      if (done) break;
+      if (done) {
+        buffer += decoder.decode();
+        break;
+      }
       buffer += decoder.decode(value, { stream: true });
       let idx;
       while ((idx = buffer.indexOf("\n")) >= 0) {
         const line = buffer.slice(0, idx).trim();
         buffer = buffer.slice(idx + 1);
-        if (!line) continue;
-        let evt;
-        try { evt = JSON.parse(line); } catch { continue; }
-        if (evt.event === "start") {
-          total = evt.total || 0;
-          _pillUpdate({
-            status: total ? `Preparing ${total} excerpts…` : "Preparing…",
-            rate: "",
-            index: 0,
-            total: total || 1,
-          });
-        } else if (evt.event === "embed") {
-          const index = evt.index || 0;
-          const t = evt.total || total;
-          const elapsedSec = (performance.now() - t0) / 1000;
-          const rate = elapsedSec > 0 ? (index / elapsedSec).toFixed(1) : "0.0";
-          _pillUpdate({
-            status: evt.source || "",
-            rate: `${rate}/s`,
-            index,
-            total: t,
-          });
-        } else if (evt.event === "result") {
-          final = evt;
-        } else if (evt.event === "error") {
-          errorMsg = evt.message || "ingest failed";
-        }
+        handleLine(line);
       }
+    }
+    if (buffer.trim()) {
+      handleLine(buffer.trim());
     }
   } catch (err) {
     if (err.name === "AbortError") {
@@ -540,7 +550,7 @@ function renderLibraries(root) {
       <div class="panel-head"><h2>Vector Search</h2></div>
       <form id="search-form" class="inline-form">
         <input name="query" placeholder="Ask your knowledge base…" required />
-        <label>top k <input type="number" name="top_k" min="1" max="20" value="5" /></label>
+        <label>top k <input type="number" name="top_k" min="1" max="${(_info && _info.max_chunks) || 10}" value="5" /></label>
         <button type="submit">Search</button>
       </form>
       <div id="search-results" class="results"></div>
@@ -711,7 +721,12 @@ function wireHandlers(root) {
   const input = root.querySelector("#file-input");
 
   async function doIngest(fileList) {
+    if (dz.classList.contains("disabled")) return;
     if (!fileList || !fileList.length) return;
+    if (_pillAbort) {
+      await showAlert("An ingest is already running. Cancel it or wait for it to finish first.");
+      return;
+    }
     const fd = new FormData();
     for (const f of fileList) fd.append("files", f, f.name);
     await runIngest(fd, () => render(root));
@@ -720,7 +735,7 @@ function wireHandlers(root) {
   ["dragenter", "dragover"].forEach((ev) =>
     dz.addEventListener(ev, (e) => {
       e.preventDefault();
-      dz.classList.add("hover");
+      if (!dz.classList.contains("disabled")) dz.classList.add("hover");
     })
   );
   ["dragleave", "drop"].forEach((ev) =>
@@ -730,7 +745,11 @@ function wireHandlers(root) {
     })
   );
   dz.addEventListener("drop", (e) => doIngest(e.dataTransfer.files));
-  input.addEventListener("change", () => doIngest(input.files));
+  input.addEventListener("change", () => {
+    const picked = Array.from(input.files || []);
+    input.value = "";
+    doIngest(picked);
+  });
 
   // Click "pick files" → open the native picker. We avoid the
   // <label>-wraps-hidden-input pattern because modern Chrome will not
@@ -739,7 +758,9 @@ function wireHandlers(root) {
   // is the reliable cross-browser approach.
   root
     .querySelector("#pick-files-btn")
-    .addEventListener("click", () => input.click());
+    .addEventListener("click", () => {
+      if (!dz.classList.contains("disabled")) input.click();
+    });
 
   // Onboarding card's "MCP tab" link switches tabs programmatically.
   root.querySelectorAll("[data-link-tab]").forEach((a) => {

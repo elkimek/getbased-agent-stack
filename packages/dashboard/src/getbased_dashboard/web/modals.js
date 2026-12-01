@@ -73,14 +73,14 @@ export function showConfirm(message, opts = {}) {
     };
     const onKey = (e) => {
       if (e.key === "Escape") cleanup(false);
-      else if (e.key === "Enter") cleanup(true);
     };
     document.addEventListener("keydown", onKey);
     document.getElementById("__confirm-ok").onclick = () => cleanup(true);
     document.getElementById("__confirm-cancel").onclick = () => cleanup(false);
     _backdropNudge(overlay);
     // Default-focus the SAFE button (cancel) — matches the PWA pattern so
-    // a user mashing Enter doesn't accidentally delete something.
+    // a user mashing Enter activates the focused Cancel button instead of
+    // accidentally deleting something.
     setTimeout(() => document.getElementById("__confirm-cancel")?.focus(), 0);
   });
 }

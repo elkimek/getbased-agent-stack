@@ -20,13 +20,13 @@ import sys
 import time
 from typing import Literal
 
-log = logging.getLogger(__name__)
-
 from fastapi import APIRouter, FastAPI, HTTPException, Request
 
 from .. import __version__ as _PKG_VERSION
 from ..auth import require_auth as _require_auth
 from ..config import DashboardConfig
+
+log = logging.getLogger(__name__)
 
 
 def _cfg(request: Request) -> DashboardConfig:

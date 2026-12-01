@@ -115,6 +115,32 @@ def test_write_rejects_invalid_keys(tmp_env_path):
         env_file.write_env_file({"": "x"}, path=tmp_env_path)
 
 
+@pytest.mark.parametrize(
+    "bad_val",
+    [
+        "ok\nLENS_HOST=0.0.0.0",
+        "ok\rbad",
+        "ok\x00bad",
+        "ok\u2028LENS_HOST=0.0.0.0",
+        "ok\u2029LENS_HOST=0.0.0.0",
+        "ok\x0bLENS_HOST=0.0.0.0",
+        "ok\x0cLENS_HOST=0.0.0.0",
+        "ok\x85LENS_HOST=0.0.0.0",
+    ],
+)
+def test_write_rejects_newline_and_nul_values(tmp_env_path, bad_val):
+    with pytest.raises(ValueError, match="invalid env value"):
+        env_file.write_env_file({"GETBASED_TOKEN": bad_val}, path=tmp_env_path)
+
+
+def test_parse_ignores_unicode_line_separators():
+    """parse_env_text must split only on physical newlines so Unicode line
+    separators cannot turn part of one value into a new KEY=VALUE entry."""
+    parsed = env_file.parse_env_text("GETBASED_TOKEN=abc\u2028LENS_HOST=0.0.0.0\n")
+    assert "LENS_HOST" not in parsed
+    assert parsed == {"GETBASED_TOKEN": "abc\u2028LENS_HOST=0.0.0.0"}
+
+
 def test_roundtrip(tmp_env_path):
     data = {"A": "1", "B": "has spaces", "C": "path/with/slashes"}
     env_file.write_env_file(data, path=tmp_env_path)

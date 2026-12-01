@@ -1,5 +1,5 @@
 {
-  "_comment": "Claude Code MCP configuration. Drop into ~/.claude/mcp.json (or merge with existing). Assumes getbased-rag is running on localhost:8322 (default). If RAG is on another host, set LENS_URL and LENS_API_KEY_FILE in env.",
+  "_comment": "Claude Code MCP configuration. Drop into ~/.claude.json (user scope) or <project>/.mcp.json (project scope), or merge with existing mcpServers. Assumes getbased-rag is running on localhost:8322 (default). If RAG is on another host, set LENS_URL and LENS_API_KEY_FILE in env.",
   "mcpServers": {
     "getbased": {
       "command": "getbased-mcp",

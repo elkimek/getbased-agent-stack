@@ -566,3 +566,26 @@ def test_init_is_reentrant(stack_home, fake_shell, monkeypatch):
     key2 = (stack_home / "data" / "getbased" / "lens" / "api_key").read_text()
 
     assert key1 == key2, "init must not rotate an existing API key"
+
+
+def test_set_rejects_newline_value_injection(stack_home):
+    rc, _, err = _run(["set", "GETBASED_TOKEN=safe\nLENS_HOST=0.0.0.0"])
+    assert rc == 2
+    assert "Invalid assignment" in err
+    assert env_file.read_env_file() == {}
+
+
+@pytest.mark.parametrize(
+    "bad_token",
+    [
+        "tok_123\nLENS_HOST=0.0.0.0",
+        "tok_123\u2028LENS_HOST=0.0.0.0",
+        "tok_123\u2029LENS_HOST=0.0.0.0",
+    ],
+)
+def test_connect_rejects_newline_injection_in_setup_payload(stack_home, bad_token):
+    bad_blob = _setup_blob(token=bad_token)
+    rc, _, err = _run(["connect", "codex", "--setup", bad_blob])
+    assert rc == 2
+    assert "Invalid setup" in err
+    assert env_file.read_env_file() == {}

@@ -107,6 +107,65 @@ _UNSUPPORTED_LENS_HINT = (
 # would be sensitive. Truncate to a short hint.
 _UPSTREAM_ERROR_PREVIEW = 200
 
+# Library IDs are UUID-like slugs from the Lens server. Validate before
+# interpolating into URL paths so a prompt-injected argument cannot inject
+# path traversal or URL fragments into authenticated Lens requests.
+_LIBRARY_ID_RE = re.compile(r"^[a-zA-Z0-9_-]+$")
+
+# Common wearable metric id → label-fragment aliases for getbased_wearables_series.
+_WEARABLE_METRIC_ALIASES: dict[str, list[str]] = {
+    # HRV overnight: label="HRV", sub="🌙" → "hrv (🌙)"
+    "hrv_rmssd": ["hrv (🌙)", "hrv 🌙", "hrv (overnight)", "hrv overnight"],
+    # HRV daytime: label="HRV", sub="☀️" → "hrv (☀️)"
+    "hrv_day": ["hrv (☀", "hrv ☀", "hrv (daytime)", "hrv daytime"],
+    # HRV SDNN (Apple Health): label="HRV", sub="SDNN" → "hrv (sdnn)"
+    "hrv_sdnn": ["hrv (sdnn)", "hrv sdnn"],
+    # Resting HR: label="Resting HR", sub="" → "resting hr"
+    "rhr": ["resting hr", "resting heart"],
+    # Heart rate daytime: label="Heart rate", sub="☀️" → "heart rate (☀️)"
+    "hr_day": ["heart rate (☀", "heart rate ☀", "heart rate (daytime)", "heart rate daytime"],
+    # Sleep score: label="Sleep", sub="score" → "sleep (score)"
+    "sleep_score": ["sleep (score)", "sleep score"],
+    "readiness_score": ["readiness (score)", "readiness score"],
+    "activity_score": ["activity (score)", "activity score"],
+    "stress_high_min": ["stress"],
+    "resilience_level": ["resilience"],
+    "cardio_age": ["cardio age"],
+    "strain": ["strain (day)", "strain"],
+    "steps": ["steps"],
+    "weight": ["weight"],
+    "bp_systolic": ["bp (syst)", "bp syst", "blood pressure systolic"],
+    "bp_diastolic": ["bp (dia)", "bp dia", "blood pressure diastolic"],
+    "spo2_avg": ["spo₂", "spo2"],
+    "body_temp_delta": ["body temp", "body_temp"],
+    "glucose_avg": ["glucose"],
+    # Withings full coverage (getbased PR #140 / #143). Labels are
+    # unsubbed for body comp, but sleep architecture carries subs
+    # like "Sleep total", "Sleep HR (avg) bpm", etc.
+    "pwv": ["pwv"],
+    "vascular_age": ["vascular age"],
+    "cardio_fitness": ["cardio fit"],
+    "body_fat_pct": ["body fat"],
+    "fat_mass_kg": ["fat mass"],
+    "muscle_mass_kg": ["muscle"],
+    "lean_mass_kg": ["lean mass"],
+    "bone_mass_kg": ["bone"],
+    "water_mass_kg": ["water"],
+    "visceral_fat": ["visceral fat"],
+    "nerve_health_score": ["nerve health"],
+    "body_temp": ["body temp"],
+    "skin_temp": ["skin temp"],
+    "sleep_total_min": ["sleep total"],
+    "sleep_deep_min": ["deep sleep"],
+    "sleep_light_min": ["light sleep"],
+    "sleep_rem_min": ["rem sleep"],
+    "sleep_awake_min": ["awake (in bed)", "awake in bed"],
+    "sleep_hr_avg": ["sleep hr (avg)", "sleep hr"],
+    "sleep_breathing_rate": ["breathing (sleep)", "breathing"],
+    "sleep_snoring_min": ["snoring"],
+    "sleep_breath_disturb": ["apnea (level)", "apnea"],
+}
+
 
 # ── Activity logging ────────────────────────────────────────────────
 # Every tool call writes one JSONL record: tool name, wall-clock ts,
@@ -581,69 +640,9 @@ async def getbased_wearables_series(
         if metric_lower in head:
             matched.append(line)
             continue
-        # Common id → label-fragment aliases. Browser emits labels via
-        # `${label}${unit ? ' ' + unit : ''} (${primarySource})` where
-        # `label` is `canon.label` followed by an optional `(${canon.sub})`.
-        # For `hrv_rmssd` that produces `HRV (🌙) ms (oura)` — the literal
-        # parens around the glyph mean substring matches like "hrv 🌙"
-        # FAIL. List enough fragments per id to handle all the label forms
-        # the canonical registry can emit.
-        aliases = {
-            # HRV overnight: label="HRV", sub="🌙" → "hrv (🌙)"
-            "hrv_rmssd": ["hrv (🌙)", "hrv 🌙", "hrv (overnight)", "hrv overnight"],
-            # HRV daytime: label="HRV", sub="☀️" → "hrv (☀️)"
-            "hrv_day": ["hrv (☀", "hrv ☀", "hrv (daytime)", "hrv daytime"],
-            # HRV SDNN (Apple Health): label="HRV", sub="SDNN" → "hrv (sdnn)"
-            "hrv_sdnn": ["hrv (sdnn)", "hrv sdnn"],
-            # Resting HR: label="Resting HR", sub="" → "resting hr"
-            "rhr": ["resting hr", "resting heart"],
-            # Heart rate daytime: label="Heart rate", sub="☀️" → "heart rate (☀️)"
-            "hr_day": ["heart rate (☀", "heart rate ☀", "heart rate (daytime)", "heart rate daytime"],
-            # Sleep score: label="Sleep", sub="score" → "sleep (score)"
-            "sleep_score": ["sleep (score)", "sleep score"],
-            "readiness_score": ["readiness (score)", "readiness score"],
-            "activity_score": ["activity (score)", "activity score"],
-            "stress_high_min": ["stress"],
-            "resilience_level": ["resilience"],
-            "cardio_age": ["cardio age"],
-            "strain": ["strain (day)", "strain"],
-            "steps": ["steps"],
-            "weight": ["weight"],
-            "bp_systolic": ["bp (syst)", "bp syst", "blood pressure systolic"],
-            "bp_diastolic": ["bp (dia)", "bp dia", "blood pressure diastolic"],
-            "spo2_avg": ["spo₂", "spo2"],
-            "body_temp_delta": ["body temp", "body_temp"],
-            "glucose_avg": ["glucose"],
-            # Withings full coverage (getbased PR #140 / #143). Labels are
-            # unsubbed for body comp, but sleep architecture carries subs
-            # like "Sleep total", "Sleep HR (avg) bpm", etc.
-            "pwv": ["pwv"],
-            "vascular_age": ["vascular age"],
-            "cardio_fitness": ["cardio fit"],
-            "body_fat_pct": ["body fat"],
-            "fat_mass_kg": ["fat mass"],
-            "muscle_mass_kg": ["muscle"],
-            "lean_mass_kg": ["lean mass"],
-            "bone_mass_kg": ["bone"],
-            "water_mass_kg": ["water"],
-            "visceral_fat": ["visceral fat"],
-            "nerve_health_score": ["nerve health"],
-            "body_temp": ["body temp"],
-            "skin_temp": ["skin temp"],
-            "sleep_total_min": ["sleep total"],
-            "sleep_deep_min": ["deep sleep"],
-            "sleep_light_min": ["light sleep"],
-            "sleep_rem_min": ["rem sleep"],
-            "sleep_awake_min": ["awake (in bed)", "awake in bed"],
-            "sleep_hr_avg": ["sleep hr (avg)", "sleep hr"],
-            "sleep_breathing_rate": ["breathing (sleep)", "breathing"],
-            "sleep_snoring_min": ["snoring"],
-            "sleep_breath_disturb": ["apnea (level)", "apnea"],
-        }
-        for alias_id, label_forms in aliases.items():
-            if alias_id == metric_lower and any(lf in head for lf in label_forms):
-                matched.append(line)
-                break
+        label_forms = _WEARABLE_METRIC_ALIASES.get(metric_lower)
+        if label_forms and any(lf in head for lf in label_forms):
+            matched.append(line)
 
     if not matched:
         # Surface the available metric labels so the agent can retry.
@@ -781,6 +780,8 @@ async def knowledge_activate_library(library_id: str) -> str:
     """
     if not library_id:
         return "Error: library_id is required. Call knowledge_list_libraries to find one."
+    if not _LIBRARY_ID_RE.match(library_id):
+        return "Error: invalid library_id (allowed: a-z, 0-9, _, -)."
     data = await _lens_call("POST", f"/libraries/{library_id}/activate")
     if data.get("error") == "unsupported_endpoint":
         return f"Activate library: {_UNSUPPORTED_LENS_HINT}"

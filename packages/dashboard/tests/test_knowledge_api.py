@@ -461,3 +461,26 @@ def test_ingest_sanitises_filename_at_dashboard_layer(
     # "../" sequences reach rag.
     assert b"pwned.md" in captured["body"]
     assert b"../" not in captured["body"]
+
+
+@respx.mock
+def test_ingest_preserves_duplicate_basenames(client: TestClient) -> None:
+    captured = {}
+
+    def _capture(request):
+        captured["body"] = request.content
+        return Response(200, json={"files_seen": 2, "chunks_indexed": 2, "skipped": []})
+
+    respx.post(f"{RAG_BASE}/ingest").mock(side_effect=_capture)
+    r = client.post(
+        "/api/knowledge/ingest",
+        headers=AUTH,
+        files=[
+            ("files", ("a/notes.md", b"first file payload", "text/markdown")),
+            ("files", ("b/notes.md", b"second file payload", "text/markdown")),
+        ],
+    )
+    assert r.status_code == 200, r.text
+    assert b"first file payload" in captured["body"]
+    assert b"second file payload" in captured["body"]
+    assert b"notes_2.md" in captured["body"]

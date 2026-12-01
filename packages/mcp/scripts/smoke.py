@@ -108,6 +108,7 @@ async def main() -> int:
     await _run("getbased_list_profiles", gm.getbased_list_profiles, gateway_ok, gateway_why, counters)
     await _run("getbased_lab_context", gm.getbased_lab_context, gateway_ok, gateway_why, counters)
     await _run("getbased_section (index)", gm.getbased_section, gateway_ok, gateway_why, counters)
+    await _run("getbased_wearables_series", gm.getbased_wearables_series, gateway_ok, gateway_why, counters)
 
     print()
     print("Knowledge-base tools")

@@ -28,10 +28,11 @@ def test_serve_prints_one_click_login_url(
     runner = CliRunner()
     # Patch uvicorn.run so the command returns after printing, instead
     # of actually starting a server.
-    with patch("getbased_dashboard.cli.uvicorn.run", return_value=None):
+    with patch("getbased_dashboard.cli.uvicorn.run", return_value=None) as mock_run:
         result = runner.invoke(app, ["serve"])
 
     assert result.exit_code == 0, result.output
+    assert mock_run.call_args.kwargs.get("access_log") is False
     assert "getbased-dashboard → http://127.0.0.1:9321" in result.output
     assert "Open the dashboard with one click" in result.output
     # Exact URL format the frontend captures

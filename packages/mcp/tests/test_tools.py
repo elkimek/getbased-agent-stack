@@ -603,3 +603,23 @@ def test_activity_telemetry_failure_doesnt_break_tool(gm, tmp_path, monkeypatch)
     monkeypatch.setattr("builtins.open", bad_open)
     # Should not raise
     gm._append_activity("t", 5, True, "")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "bad_id",
+    [
+        "../../sources/delete#",
+        "../libraries#",
+        "abc/def",
+        "abc?foo=bar",
+        "lib id with spaces",
+    ],
+)
+@respx.mock
+async def test_activate_library_rejects_unsafe_library_id(gm, bad_id: str) -> None:
+    """Prompt-injected library IDs with path traversal, query, or fragment
+    characters must be rejected before any HTTP call is made."""
+    out = await gm.knowledge_activate_library(library_id=bad_id)
+    assert "invalid library_id" in out.lower()
+    assert len(respx.calls) == 0
