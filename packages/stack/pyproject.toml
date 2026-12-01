@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "getbased-agent-stack"
-version = "0.6.1"
+version = "0.6.2"
 description = "One-command install of the full getbased agent stack — getbased-mcp + getbased-rag + getbased-dashboard"
 readme = "README.md"
 license = "AGPL-3.0-or-later"
@@ -12,15 +12,15 @@ requires-python = ">=3.11"
 # Pulls every sibling package. Bump this meta when a sibling protocol
 # bump requires coordinated release.
 dependencies = [
-    "getbased-mcp>=0.3.1",
-    "getbased-rag>=0.8.1",
-    "getbased-dashboard>=0.7.1",
+    "getbased-mcp>=0.3.2",
+    "getbased-rag>=0.8.2",
+    "getbased-dashboard>=0.7.2",
 ]
 
 [project.optional-dependencies]
 # `full` includes PDF/DOCX parsers and ONNX acceleration (pre-exported
 # weights — no PyTorch/transformers/optimum dance).
-full = ["getbased-rag[full]>=0.8.1"]
+full = ["getbased-rag[full]>=0.8.2"]
 # For contributors running the integration test harness.
 test = ["pytest>=9.2.0", "httpx>=0.27", "pytest-timeout>=2.3"]
 

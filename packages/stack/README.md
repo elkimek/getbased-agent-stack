@@ -165,6 +165,7 @@ The dashboard is likewise stateless — it proxies rag for Knowledge operations,
 | 0.5.x | ≥0.2.9 | ≥0.7.5 | ≥0.6.8 | v1 (+ `getbased-stack connect`, multi-client setup targets; explicit local-only scripted init) |
 | 0.6.0 | ≥0.3.0 | ≥0.8.0 | ≥0.7.0 | v1 (Python ≥3.11, ONNX Runtime ≥1.31, security updates) |
 | 0.6.1 | ≥0.3.1 | ≥0.8.1 | ≥0.7.1 | v1 (PDF parser, file locking, build tooling, and certificate trust security updates) |
+| 0.6.2 | ≥0.3.2 | ≥0.8.2 | ≥0.7.2 | v1 (end-to-end security/bugfix hardening, `opentelemetry-api` CVE fix, refreshed deps, dashboard Codex & UX fixes) |
 
 Bump the meta's major when sibling protocols break; bump siblings freely for normal features.
 

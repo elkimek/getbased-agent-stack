@@ -352,7 +352,7 @@ wheels = [
 
 [[package]]
 name = "getbased-agent-stack"
-version = "0.6.1"
+version = "0.6.2"
 source = { editable = "packages/stack" }
 dependencies = [
     { name = "getbased-dashboard" },
@@ -384,7 +384,7 @@ provides-extras = ["full", "test"]
 
 [[package]]
 name = "getbased-dashboard"
-version = "0.7.1"
+version = "0.7.2"
 source = { editable = "packages/dashboard" }
 dependencies = [
     { name = "fastapi" },
@@ -422,7 +422,7 @@ provides-extras = ["test"]
 
 [[package]]
 name = "getbased-mcp"
-version = "0.3.1"
+version = "0.3.2"
 source = { editable = "packages/mcp" }
 dependencies = [
     { name = "certifi" },
@@ -452,7 +452,7 @@ provides-extras = ["test"]
 
 [[package]]
 name = "getbased-rag"
-version = "0.8.1"
+version = "0.8.2"
 source = { editable = "packages/rag" }
 dependencies = [
     { name = "certifi" },

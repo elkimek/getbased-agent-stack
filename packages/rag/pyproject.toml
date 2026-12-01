@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "getbased-rag"
-version = "0.8.1"
+version = "0.8.2"
 description = "getbased-rag — standalone RAG knowledge server (formerly the Electron-bundled Lens)"
 readme = "README.md"
 license = "AGPL-3.0-or-later"
