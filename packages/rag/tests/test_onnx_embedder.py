@@ -253,3 +253,109 @@ def test_default_model_dimension_and_info_do_not_trigger_load(monkeypatch) -> No
         info = emb.info()
         assert info["dimension"] == 384
         assert info["loaded"] is False
+
+
+def test_onnx_load_publishes_session_only_after_tokenizer_ready(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Concurrent cold callers check `self._session is not None` outside the
+    load lock. Ensure `_load_inside_lock` never exposes `_session` while
+    `_tokenizer` is still None (e.g. during tokenizer initialization)."""
+    import sys
+    import threading
+    import types
+
+    model_dir = tmp_path / "model"
+    (model_dir / "onnx").mkdir(parents=True)
+    (model_dir / "onnx" / "model.onnx").write_bytes(b"fake")
+    (model_dir / "tokenizer.json").write_text("{}")
+
+    tok_entered = threading.Event()
+    allow_tok_finish = threading.Event()
+
+    class _FakeInput:
+        name = "input_ids"
+
+    class _FakeSession:
+        def __init__(self, *_a, **_kw):
+            pass
+
+        def get_providers(self):
+            return ["CPUExecutionProvider"]
+
+        def get_inputs(self):
+            return [_FakeInput()]
+
+    class _FakeOrt(types.ModuleType):
+        class GraphOptimizationLevel:
+            ORT_ENABLE_ALL = 1
+
+        class SessionOptions:
+            pass
+
+        @staticmethod
+        def get_available_providers():
+            return ["CPUExecutionProvider"]
+
+        InferenceSession = _FakeSession
+
+    class _FakeLoadedTokenizer:
+        def token_to_id(self, tok: str):
+            return 0 if tok == "[PAD]" else None
+
+        def enable_padding(self, **_kw):
+            pass
+
+        def enable_truncation(self, **_kw):
+            pass
+
+    class _FakeTokenizers(types.ModuleType):
+        class Tokenizer:
+            @staticmethod
+            def from_file(_path: str):
+                tok_entered.set()
+                assert allow_tok_finish.wait(timeout=5.0)
+                return _FakeLoadedTokenizer()
+
+    monkeypatch.setitem(sys.modules, "onnxruntime", _FakeOrt("onnxruntime"))
+    monkeypatch.setitem(sys.modules, "tokenizers", _FakeTokenizers("tokenizers"))
+
+    emb = OnnxEmbedder(model_name="sentence-transformers/all-MiniLM-L6-v2")
+    monkeypatch.setattr(emb, "_resolve_model_dir", lambda: model_dir)
+
+    errors: list[Exception] = []
+    t2_finished = threading.Event()
+
+    def _run_t1():
+        try:
+            emb._load()
+        except Exception as exc:  # pragma: no cover
+            errors.append(exc)
+
+    def _run_t2():
+        try:
+            emb._load()
+            # Must never return from _load() while _tokenizer is still None
+            assert emb._tokenizer is not None
+            assert emb._session is not None
+        except Exception as exc:  # pragma: no cover
+            errors.append(exc)
+        finally:
+            t2_finished.set()
+
+    t1 = threading.Thread(target=_run_t1)
+    t1.start()
+    assert tok_entered.wait(timeout=5.0)
+
+    # While t1 is mid-load (after InferenceSession, before Tokenizer returns),
+    # _session must still be None and t2 must block on _load_lock.
+    assert emb._session is None
+    t2 = threading.Thread(target=_run_t2)
+    t2.start()
+    assert not t2_finished.wait(timeout=0.1)
+
+    allow_tok_finish.set()
+    t1.join(timeout=5.0)
+    t2.join(timeout=5.0)
+    assert not errors
+    assert t2_finished.is_set()

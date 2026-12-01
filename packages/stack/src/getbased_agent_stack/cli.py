@@ -354,7 +354,7 @@ def _decode_setup_payload(setup: str) -> "dict[str, str]":
     if not gateway.startswith(("https://", "http://")):
         raise ValueError("gateway must be an http(s) URL")
     for field_name, field_val in (("token", token), ("contextKey", context_key), ("gateway", gateway)):
-        if any(ch in field_val for ch in ("\n", "\r", "\x00")):
+        if env_file.has_disallowed_value_chars(field_val):
             raise ValueError(f"setup payload {field_name} contains invalid control characters")
     return {"token": token, "context_key": context_key, "gateway": gateway}
 

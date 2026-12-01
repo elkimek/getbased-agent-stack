@@ -23,6 +23,23 @@ ENV_PATH_COMMENT = """\
 """
 
 
+# Characters that Python's str.splitlines() or systemd EnvironmentFile= can
+# interpret as line breaks / terminators, plus NUL. Rejecting all of them on
+# write prevents any setup payload or CLI value from injecting extra env lines.
+_DISALLOWED_VALUE_CHARS = frozenset("\x00\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029")
+
+
+def has_disallowed_value_chars(value: str) -> bool:
+    """True when `value` contains NUL or any ASCII/Unicode line separator."""
+    if not isinstance(value, str):
+        return True
+    if any(ch in _DISALLOWED_VALUE_CHARS for ch in value):
+        return True
+    # Belt-and-suspenders: if Python's splitlines() ever splits this value,
+    # reject it so read/write round-trips can never manufacture a new line.
+    return len(value.splitlines()) > 1
+
+
 def env_file_path() -> Path:
     """Return the XDG-correct shared env file path. Honors $XDG_CONFIG_HOME."""
     base = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
@@ -31,9 +48,14 @@ def env_file_path() -> Path:
 
 def parse_env_text(text: str) -> "dict[str, str]":
     """Parse shell-style KEY=VALUE text. Last occurrence of a key wins.
-    Intentionally permissive — malformed lines are silently skipped."""
+    Intentionally permissive — malformed lines are silently skipped.
+
+    Splits strictly on physical newlines (LF / CRLF / CR), not Python's
+    str.splitlines(), so Unicode line separators (e.g. U+2028) can never
+    split a value into a synthetic KEY=VALUE assignment on round-trip.
+    """
     out: dict[str, str] = {}
-    for raw in text.splitlines():
+    for raw in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
         line = raw.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
@@ -82,8 +104,10 @@ def write_env_file(
         # is a programming bug upstream, fail loud.
         if not k or not all(c.isalnum() or c == "_" for c in k):
             raise ValueError(f"invalid env key: {k!r}")
-        if not isinstance(v, str) or any(ch in v for ch in ("\n", "\r", "\x00")):
-            raise ValueError(f"invalid env value for {k!r}: must not contain newlines or NUL bytes")
+        if has_disallowed_value_chars(v):
+            raise ValueError(
+                f"invalid env value for {k!r}: must not contain line separators or NUL bytes"
+            )
         lines.append(f"{k}={v}\n")
     # mkstemp creates an exclusive, private file before any secrets are
     # written. Replace atomically so readers never see a partial update,

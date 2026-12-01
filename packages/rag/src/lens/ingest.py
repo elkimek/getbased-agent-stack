@@ -32,16 +32,24 @@ def _safe_extract_zip(
     target_dir: Path,
     *,
     outer_root: Path | None = None,
-) -> int:
+    max_total_bytes: int | None = None,
+    max_total_files: int | None = None,
+) -> tuple[int, int]:
     """Safely extract `zip_path` into `target_dir` with zip-slip, symlink,
-    entry-count, and uncompressed-byte (zip-bomb) guards. Returns entry count."""
+    entry-count, and uncompressed-byte (zip-bomb) guards.
+
+    Returns ``(entry_count, extracted_bytes)`` so callers expanding multiple
+    archives in one ingest can enforce a cumulative extraction budget.
+    """
     target_abs = target_dir.resolve()
     outer_abs = outer_root.resolve() if outer_root is not None else None
+    bytes_cap = MAX_ZIP_EXTRACT_BYTES if max_total_bytes is None else max_total_bytes
+    files_cap = MAX_ZIP_FILES if max_total_files is None else max_total_files
 
     with zipfile.ZipFile(zip_path) as zf:
         infos = zf.infolist()
-        if len(infos) > MAX_ZIP_FILES:
-            raise RuntimeError(f"Zip archive exceeds {MAX_ZIP_FILES} entries")
+        if len(infos) > files_cap:
+            raise RuntimeError(f"Zip archive exceeds {files_cap} entries")
 
         declared_total = 0
         validated: list[tuple[zipfile.ZipInfo, Path]] = []
@@ -72,7 +80,7 @@ def _safe_extract_zip(
                         f"Zip entry {info.filename!r} exceeds {MAX_FILE_BYTES // (1024 * 1024)} MB cap"
                     )
                 declared_total += info.file_size
-                if declared_total > MAX_ZIP_EXTRACT_BYTES:
+                if declared_total > bytes_cap:
                     raise RuntimeError(
                         f"Zip archive exceeds {MAX_ZIP_EXTRACT_BYTES // (1024 * 1024)} MB uncompressed cap"
                     )
@@ -98,13 +106,13 @@ def _safe_extract_zip(
                         raise RuntimeError(
                             f"Zip entry {info.filename!r} exceeds {MAX_FILE_BYTES // (1024 * 1024)} MB cap"
                         )
-                    if extracted_total > MAX_ZIP_EXTRACT_BYTES:
+                    if extracted_total > bytes_cap:
                         raise RuntimeError(
                             f"Zip archive exceeds {MAX_ZIP_EXTRACT_BYTES // (1024 * 1024)} MB uncompressed cap"
                         )
                     out.write(chunk)
 
-        return len(infos)
+        return len(infos), extracted_total
 
 
 @contextmanager
@@ -177,7 +185,12 @@ def _expand_zips_in_dir(root: Path) -> None:
     """
     if not root.is_dir():
         return
-    zips = [p for p in root.rglob("*") if p.is_file() and p.suffix.lower() == ".zip"]
+    zips = sorted(
+        (p for p in root.rglob("*") if p.is_file() and p.suffix.lower() == ".zip"),
+        key=str,
+    )
+    remaining_bytes = MAX_ZIP_EXTRACT_BYTES
+    remaining_files = MAX_ZIP_FILES
     for zip_path in zips:
         if not zip_path.is_file():
             continue
@@ -186,14 +199,29 @@ def _expand_zips_in_dir(root: Path) -> None:
         target_dir = zip_path.parent / f"_zip_{zip_path.stem}"
         if target_dir.exists():
             continue
+        if remaining_bytes <= 0 or remaining_files <= 0:
+            log.warning(
+                "Skipping %s: cumulative zip extraction budget exhausted",
+                zip_path.name,
+            )
+            continue
         try:
             target_dir.mkdir(parents=True, exist_ok=False)
-            entry_count = _safe_extract_zip(zip_path, target_dir, outer_root=root)
+            entry_count, extracted_bytes = _safe_extract_zip(
+                zip_path,
+                target_dir,
+                outer_root=root,
+                max_total_bytes=remaining_bytes,
+                max_total_files=remaining_files,
+            )
+            remaining_bytes = max(0, remaining_bytes - extracted_bytes)
+            remaining_files = max(0, remaining_files - entry_count)
             log.info(
-                "Expanded %s → %s (%d entries)",
+                "Expanded %s → %s (%d entries, %d bytes)",
                 zip_path.name,
                 target_dir.name,
                 entry_count,
+                extracted_bytes,
             )
             zip_path.unlink()
         except (zipfile.BadZipFile, RuntimeError, OSError) as e:

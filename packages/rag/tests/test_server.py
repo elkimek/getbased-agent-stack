@@ -978,6 +978,28 @@ def test_safe_extract_zip_blocks_zip_bomb_and_symlinks(tmp_path, monkeypatch) ->
         ingest_mod._safe_extract_zip(sym_zip, tmp_path / "out_sym")
 
 
+def test_expand_zips_in_dir_enforces_cumulative_budget(tmp_path, monkeypatch) -> None:
+    """Multiple small zips in one upload must share a single cumulative
+    MAX_ZIP_EXTRACT_BYTES budget so N archives cannot multiply the cap."""
+    import zipfile
+    from lens import ingest as ingest_mod
+
+    monkeypatch.setattr(ingest_mod, "MAX_ZIP_EXTRACT_BYTES", 64)
+    upload_dir = tmp_path / "batch"
+    upload_dir.mkdir()
+    for name in ("a.zip", "b.zip", "c.zip"):
+        with zipfile.ZipFile(upload_dir / name, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr(f"{name}.txt", b"X" * 40)
+
+    ingest_mod._expand_zips_in_dir(upload_dir)
+
+    # Only the first archive (40 <= 64 bytes) fits; the second would push
+    # cumulative bytes to 80 > 64 and must not be extracted.
+    extracted_files = list(upload_dir.rglob("*.txt"))
+    assert len(extracted_files) == 1
+    assert extracted_files[0].name == "a.zip.txt"
+
+
 def test_ingest_handles_uppercase_zip_and_duplicate_basenames(
     client: TestClient, auth: dict
 ) -> None:

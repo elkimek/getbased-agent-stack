@@ -575,8 +575,16 @@ def test_set_rejects_newline_value_injection(stack_home):
     assert env_file.read_env_file() == {}
 
 
-def test_connect_rejects_newline_injection_in_setup_payload(stack_home):
-    bad_blob = _setup_blob(token="tok_123\nLENS_HOST=0.0.0.0")
+@pytest.mark.parametrize(
+    "bad_token",
+    [
+        "tok_123\nLENS_HOST=0.0.0.0",
+        "tok_123\u2028LENS_HOST=0.0.0.0",
+        "tok_123\u2029LENS_HOST=0.0.0.0",
+    ],
+)
+def test_connect_rejects_newline_injection_in_setup_payload(stack_home, bad_token):
+    bad_blob = _setup_blob(token=bad_token)
     rc, _, err = _run(["connect", "codex", "--setup", bad_blob])
     assert rc == 2
     assert "Invalid setup" in err

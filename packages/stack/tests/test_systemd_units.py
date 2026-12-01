@@ -110,12 +110,14 @@ def test_sets_stack_managed_flag(name, text):
 
 
 def test_rag_unit_pins_hf_cache_inside_writable_readwritepaths():
-    """With ProtectHome=read-only, getbased-rag.service must point LENS_DATA_DIR
-    and HF_HOME into ReadWritePaths (%h/.local/share/getbased) before
-    EnvironmentFile= so first-run model downloads don't hit EROFS."""
+    """With ProtectHome=read-only, getbased-rag.service must point HF_HOME into
+    ReadWritePaths (%h/.local/share/getbased) before EnvironmentFile= so
+    first-run model downloads don't hit EROFS, WITHOUT hardcoding LENS_DATA_DIR
+    (which would override custom XDG_DATA_HOME installs on upgrade)."""
     rag_text = dict(units.bundled_units())["getbased-rag.service"]
     directives = _directive_values(rag_text)
     env_file_idx = next(i for i, (k, _) in enumerate(directives) if k == "EnvironmentFile")
     pre_envs = {val for k, val in directives[:env_file_idx] if k == "Environment"}
-    assert any(v.startswith("LENS_DATA_DIR=%h/.local/share/getbased") for v in pre_envs)
+    all_envs = {val for k, val in directives if k == "Environment"}
     assert any(v.startswith("HF_HOME=%h/.local/share/getbased") for v in pre_envs)
+    assert not any(v.startswith("LENS_DATA_DIR=") for v in all_envs)

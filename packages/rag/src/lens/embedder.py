@@ -169,19 +169,19 @@ class OnnxEmbedder(Embedder):
 
         sess_options = ort.SessionOptions()
         sess_options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-        self._session = ort.InferenceSession(
+        session = ort.InferenceSession(
             str(onnx_file),
             sess_options=sess_options,
             providers=providers,
         )
 
-        active = self._session.get_providers()
+        active = session.get_providers()
         log.info("ONNX session active providers: %s", active)
 
         # Does this model want token_type_ids? BERT-family yes, many
         # modern embeddings no. Inspect the session's declared inputs.
-        input_names = {inp.name for inp in self._session.get_inputs()}
-        self._needs_token_type_ids = "token_type_ids" in input_names
+        input_names = {inp.name for inp in session.get_inputs()}
+        needs_token_type_ids = "token_type_ids" in input_names
 
         # Tokenizer — tokenizers lib reads tokenizer.json natively.
         from tokenizers import Tokenizer
@@ -195,12 +195,12 @@ class OnnxEmbedder(Embedder):
                 f"For custom models you can try setting LENS_EMBEDDING_MODEL "
                 f"to a repo we know ships ONNX (see _ONNX_REPO_MAP)."
             )
-        self._tokenizer = Tokenizer.from_file(str(tok_file))
+        tokenizer = Tokenizer.from_file(str(tok_file))
 
         # BGE-M3 has 8192 context; most others 512. Read model_max_length
         # from the tokenizer config if present, else use a name-based
         # heuristic.
-        self._max_seq_len = self._detect_max_len(model_dir)
+        max_seq_len = self._detect_max_len(model_dir)
 
         # Pad config per tokenizer — critical for correctness. BERT/MiniLM
         # uses `[PAD]` id=0; XLM-RoBERTa (BGE-M3) uses `<pad>` id=1 and
@@ -209,18 +209,31 @@ class OnnxEmbedder(Embedder):
         # any batch with varying-length inputs. Read the actual values
         # from tokenizer_config.json; fall back to probing known token
         # strings when absent.
-        pad_token, pad_id = self._resolve_pad_config(model_dir)
-        self._tokenizer.enable_padding(pad_id=pad_id, pad_token=pad_token)
-        self._tokenizer.enable_truncation(max_length=self._max_seq_len)
+        pad_token, pad_id = self._resolve_pad_config(model_dir, tokenizer=tokenizer)
+        tokenizer.enable_padding(pad_id=pad_id, pad_token=pad_token)
+        tokenizer.enable_truncation(max_length=max_seq_len)
 
         # Dimension: prefer known; else probe with a short input
-        self._dim = self._detect_dimension()
+        dim = self._detect_dimension(
+            session=session,
+            tokenizer=tokenizer,
+            needs_token_type_ids=needs_token_type_ids,
+        )
+
+        # Publish all state before exposing self._session (which _load()
+        # checks without holding _load_lock) so concurrent cold callers
+        # never observe a session before tokenizer + config are ready.
+        self._needs_token_type_ids = needs_token_type_ids
+        self._max_seq_len = max_seq_len
+        self._tokenizer = tokenizer
+        self._dim = dim
+        self._session = session
         log.info(
             "ONNX model ready (dim=%d, provider=%s, max_len=%d, pad=%r/%d)",
             self._dim, active[0], self._max_seq_len, pad_token, pad_id,
         )
 
-    def _resolve_pad_config(self, model_dir: Path) -> tuple[str, int]:
+    def _resolve_pad_config(self, model_dir: Path, tokenizer=None) -> tuple[str, int]:
         """Read pad_token + pad_token_id from tokenizer_config.json.
         Handles both string form (`"[PAD]"`) and newer dict form
         (`{"content": "<pad>", ...}`). Falls through to probing the
@@ -229,6 +242,7 @@ class OnnxEmbedder(Embedder):
         """
         import json as _json
 
+        tok = tokenizer if tokenizer is not None else self._tokenizer
         cfg_path = model_dir / "tokenizer_config.json"
         pad_token = None
         if cfg_path.exists():
@@ -245,7 +259,7 @@ class OnnxEmbedder(Embedder):
         # Fallback: probe the tokenizer for any of the usual suspects.
         if not pad_token:
             for candidate in ("<pad>", "[PAD]", "<PAD>"):
-                if self._tokenizer.token_to_id(candidate) is not None:
+                if tok.token_to_id(candidate) is not None:
                     pad_token = candidate
                     break
         if not pad_token:
@@ -258,7 +272,7 @@ class OnnxEmbedder(Embedder):
             )
             return ("[PAD]", 0)
 
-        pad_id = self._tokenizer.token_to_id(pad_token)
+        pad_id = tok.token_to_id(pad_token)
         if pad_id is None:
             log.warning(
                 "pad_token %r not in vocab for %s; defaulting to 0.",
@@ -441,19 +455,31 @@ class OnnxEmbedder(Embedder):
                 log.debug("Unable to read max-length config from %s: %s", cfg, e)
         return 8192 if "bge-m3" in self._model_name.lower() else 512
 
-    def _detect_dimension(self) -> int:
+    def _detect_dimension(
+        self,
+        session=None,
+        tokenizer=None,
+        needs_token_type_ids: bool | None = None,
+    ) -> int:
         if self._model_name in _MODEL_DIMS:
             return _MODEL_DIMS[self._model_name]
         # Probe with the live session + tokenizer
         import numpy as np
 
-        enc = self._tokenizer.encode("probe")
+        sess = session if session is not None else self._session
+        tok = tokenizer if tokenizer is not None else self._tokenizer
+        use_tti = (
+            needs_token_type_ids
+            if needs_token_type_ids is not None
+            else self._needs_token_type_ids
+        )
+        enc = tok.encode("probe")
         ids = np.array([enc.ids], dtype=np.int64)
         mask = np.array([enc.attention_mask], dtype=np.int64)
         inputs = {"input_ids": ids, "attention_mask": mask}
-        if self._needs_token_type_ids:
+        if use_tti:
             inputs["token_type_ids"] = np.zeros_like(ids)
-        outputs = self._session.run(None, inputs)
+        outputs = sess.run(None, inputs)
         return int(outputs[0].shape[-1])
 
     # public API -------------------------------------------------------
