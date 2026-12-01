@@ -31,6 +31,14 @@ log = logging.getLogger("lens.registry")
 LEGACY_COLLECTION = "knowledge"
 
 
+class LibraryNotFoundError(ValueError):
+    """Raised when a library ID does not exist in the registry."""
+
+
+class DuplicateLibraryError(ValueError):
+    """Raised when creating or renaming to an already-taken library name."""
+
+
 def _new_id() -> str:
     return uuid.uuid4().hex
 
@@ -133,7 +141,7 @@ class Registry:
         # and "research" collide.
         for existing in state["libraries"]:
             if existing.get("name", "").strip().lower() == name.lower():
-                raise ValueError(f"A library named {name!r} already exists")
+                raise DuplicateLibraryError(f"A library named {name!r} already exists")
         model = (embedding_model or "").strip() or self._config.embedding_model
         lib = {
             "id": _new_id(),
@@ -161,7 +169,7 @@ class Registry:
         for l in state["libraries"]:
             if l.get("id") == library_id:
                 return l.get("embedding_model") or self._config.embedding_model
-        raise ValueError(f"No such library: {library_id}")
+        raise LibraryNotFoundError(f"No such library: {library_id}")
 
     def touch_ingest(self, library_id: str) -> None:
         """Record that an ingest just finished for this library. The UI
@@ -179,7 +187,7 @@ class Registry:
     def activate(self, library_id: str) -> str:
         state = self._load()
         if not any(l.get("id") == library_id for l in state["libraries"]):
-            raise ValueError(f"No such library: {library_id}")
+            raise LibraryNotFoundError(f"No such library: {library_id}")
         state["activeId"] = library_id
         self._save(state)
         return library_id
@@ -192,11 +200,12 @@ class Registry:
         found = None
         for l in state["libraries"]:
             if l.get("id") == library_id:
-                l["name"] = name
                 found = l
-                break
+            elif l.get("name", "").strip().lower() == name.lower():
+                raise DuplicateLibraryError(f"A library named {name!r} already exists")
         if not found:
-            raise ValueError(f"No such library: {library_id}")
+            raise LibraryNotFoundError(f"No such library: {library_id}")
+        found["name"] = name
         self._save(state)
         return {
             "id": found["id"],
@@ -204,6 +213,7 @@ class Registry:
             "createdAt": int(found.get("createdAt", 0)),
             "embedding_model": found.get("embedding_model")
             or self._config.embedding_model,
+            "lastIngestAt": int(found.get("lastIngestAt", 0)),
         }
 
     def delete(self, library_id: str) -> None:
@@ -211,7 +221,7 @@ class Registry:
         before = len(state["libraries"])
         state["libraries"] = [l for l in state["libraries"] if l.get("id") != library_id]
         if len(state["libraries"]) == before:
-            raise ValueError(f"No such library: {library_id}")
+            raise LibraryNotFoundError(f"No such library: {library_id}")
         if state["activeId"] == library_id:
             state["activeId"] = state["libraries"][0]["id"] if state["libraries"] else ""
         self._save(state)

@@ -18,6 +18,7 @@ Endpoints:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -32,10 +33,16 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from .api_key import get_or_create_api_key
+from . import __version__ as _PKG_VERSION
+from .api_key import get_or_create_api_key, load_api_key
 from .config import LensConfig
 from .embedder import create_embedder
-from .registry import LEGACY_COLLECTION, Registry
+from .registry import (
+    LEGACY_COLLECTION,
+    DuplicateLibraryError,
+    LibraryNotFoundError,
+    Registry,
+)
 from .store import QdrantBackend, Store
 
 log = logging.getLogger("lens.server")
@@ -171,7 +178,7 @@ def create_app(config: LensConfig) -> FastAPI:
 
     app = FastAPI(
         title="getbased-lens",
-        version="0.3.0",
+        version=_PKG_VERSION,
         lifespan=lifespan,
     )
     # CORS: only the getbased PWA origins need browser access to this
@@ -256,17 +263,21 @@ def create_app(config: LensConfig) -> FastAPI:
         if not authorization.startswith("Bearer "):
             raise HTTPException(401, "Authorization must be Bearer scheme")
         token = authorization.removeprefix("Bearer ").strip()
+        # Re-read the key file on each check (falling back to the startup key
+        # if temporarily unreadable) so rotating the on-disk key takes effect
+        # without restarting getbased-rag, matching getbased-dashboard.
+        current_key = load_api_key(config.api_key_file) or api_key
         # Constant-time comparison — the server is typically on localhost so
         # this is defensive rather than load-bearing, but secrets.compare_digest
         # costs nothing and rules out the class of bug entirely.
-        if not secrets.compare_digest(token, api_key):
+        if not secrets.compare_digest(token, current_key):
             raise HTTPException(401, "Invalid API key")
 
     @app.get("/")
     async def root():
         return {
             "name": "getbased-lens",
-            "version": "0.3.0",
+            "version": _PKG_VERSION,
             "endpoints": [
                 "/health", "/query", "/stats", "/sources/{source}",
                 "/libraries",
@@ -380,10 +391,15 @@ def create_app(config: LensConfig) -> FastAPI:
         # Surface any models discovered from _MODEL_DIMS that we didn't
         # include in the curated list — keeps the list forward-compatible
         # without a code change if the embedder module adds new defaults.
+        # Deduplicate bare aliases (e.g. "all-MiniLM-L6-v2") when their
+        # fully-qualified HF ID is already present.
         seen = {m["id"] for m in curated}
+        seen_short = {m["id"].split("/")[-1] for m in curated}
         for model_id, dim in _MODEL_DIMS.items():
-            if model_id in seen:
+            if model_id in seen or ("/" not in model_id and model_id in seen_short):
                 continue
+            seen.add(model_id)
+            seen_short.add(model_id.split("/")[-1])
             curated.append(
                 {
                     "id": model_id,
@@ -446,7 +462,7 @@ def create_app(config: LensConfig) -> FastAPI:
             log.debug("info: active-library probe failed: %s", e)
 
         return {
-            "version": "0.3.0",
+            "version": _PKG_VERSION,
             "embedder": emb_info,
             "similarity_floor": config.similarity_floor,
             "reranker": bool(config.reranker),
@@ -491,30 +507,63 @@ def create_app(config: LensConfig) -> FastAPI:
         embedder = active_embedder()
         store = active_store()
 
-        # Encode query
+        # Encode query (offloaded so CPU embedding doesn't stall the event loop)
         try:
-            vectors = embedder.encode([req.query.strip()])
+            vectors = await asyncio.to_thread(embedder.encode, [req.query.strip()])
             qvec = vectors[0]
         except Exception:
             log.exception("Embedding failed")
-            raise HTTPException(500, "Embedding failed — see server logs")
+            raise HTTPException(500, "Embedding failed — see server logs") from None
 
         # Search
         try:
-            results = store.search(qvec, top_k=top_k, score_threshold=config.similarity_floor)
+            results = await asyncio.to_thread(
+                store.search,
+                qvec,
+                top_k,
+                config.similarity_floor,
+            )
         except Exception:
             log.exception("Vector search failed")
-            raise HTTPException(500, "Search failed — see server logs")
+            raise HTTPException(500, "Search failed — see server logs") from None
 
-        # Truncate per response constraints
-        chunks = [
-            Chunk(
+        # Truncate per response constraints, also respecting max_response_bytes
+        # so downstream clients (like getbased-mcp's 32 KB ceiling) never reject
+        # an otherwise-valid response.
+        chunks: list[Chunk] = []
+        budget = config.max_response_bytes
+        for r in results:
+            candidate = Chunk(
                 text=r["text"][: config.max_chunk_chars],
                 source=r["source"][: config.max_source_chars],
                 score=r.get("score"),
             )
-            for r in results
-        ]
+            tentative = QueryResponse(chunks=[*chunks, candidate])
+            encoded = tentative.model_dump_json().encode("utf-8")
+            if len(encoded) <= budget:
+                chunks.append(candidate)
+                continue
+            if not chunks:
+                # Even the first chunk alone exceeded budget — trim its text so
+                # we return the top hit instead of an empty list.
+                overhead = len(
+                    QueryResponse(
+                        chunks=[Chunk(text="", source=candidate.source, score=candidate.score)]
+                    ).model_dump_json().encode("utf-8")
+                )
+                remaining = max(0, budget - overhead)
+                text = candidate.text
+                # Trim conservatively for multi-byte UTF-8 / JSON escaping
+                while text and len(
+                    QueryResponse(
+                        chunks=[Chunk(text=text, source=candidate.source, score=candidate.score)]
+                    ).model_dump_json().encode("utf-8")
+                ) > budget:
+                    text = text[: max(0, min(len(text) - 1, remaining))]
+                    remaining = max(0, remaining - max(1, len(text) // 4))
+                if text:
+                    chunks.append(Chunk(text=text, source=candidate.source, score=candidate.score))
+            break
         return QueryResponse(chunks=chunks)
 
     # Upload size ceiling — protects disk + memory when the dashboard
@@ -583,6 +632,13 @@ def create_app(config: LensConfig) -> FastAPI:
                 if not name or name in (".", ".."):
                     continue
                 dest = tmp_path / name
+                if dest.exists():
+                    stem = Path(name).stem
+                    suffix = Path(name).suffix
+                    counter = 2
+                    while dest.exists():
+                        dest = tmp_path / f"{stem}_{counter}{suffix}"
+                        counter += 1
                 with dest.open("wb") as out:
                     while True:
                         chunk = await upload.read(64 * 1024)
@@ -720,14 +776,17 @@ def create_app(config: LensConfig) -> FastAPI:
                 _ndjson_gen(), media_type="application/x-ndjson"
             )
 
-        # Default: single-shot JSON (backward compatible).
+        # Default: single-shot JSON (backward compatible). Offloaded to a
+        # worker thread so embedding doesn't block /health or other requests.
         try:
-            result = ingest_path(
+            result = await asyncio.to_thread(
+                ingest_path,
                 config,
                 tmp_path,
-                store=store_obj,
-                embedder=embedder_obj,
-                backend=backend_obj,
+                False,
+                store_obj,
+                embedder_obj,
+                backend_obj,
             )
             if ingest_library_id and result.get("chunks_indexed", 0) > 0:
                 try:
@@ -735,10 +794,10 @@ def create_app(config: LensConfig) -> FastAPI:
                 except Exception as e:  # noqa: BLE001
                     log.debug("touch_ingest failed: %s", e)
         except FileNotFoundError as e:
-            raise HTTPException(400, str(e))
+            raise HTTPException(400, str(e)) from None
         except Exception:
             log.exception("Ingest failed")
-            raise HTTPException(500, "Ingest failed — see server logs")
+            raise HTTPException(500, "Ingest failed — see server logs") from None
         finally:
             _cleanup_tmpdir()
 
@@ -804,8 +863,12 @@ def create_app(config: LensConfig) -> FastAPI:
         require_auth(authorization)
         try:
             lib = registry.rename(library_id, req.name)
+        except LibraryNotFoundError as e:
+            raise HTTPException(404, str(e)) from None
+        except DuplicateLibraryError as e:
+            raise HTTPException(409, str(e)) from None
         except ValueError as e:
-            raise HTTPException(404, str(e))
+            raise HTTPException(400, str(e)) from None
         return {"library": lib, "state": registry.list()}
 
     @app.delete("/libraries/{library_id}")
@@ -814,19 +877,20 @@ def create_app(config: LensConfig) -> FastAPI:
         authorization: Optional[str] = Header(default=None),
     ):
         require_auth(authorization)
-        # Drop the collection + the registry entry. If this was the last
-        # library, ensure_default() on next access will spawn a fresh
-        # "Default" so the user isn't stranded without one.
+        # Validate and remove the registry entry BEFORE dropping the Qdrant
+        # collection: _collection_for() sanitizes characters, so dropping first
+        # could let a crafted non-existent ID like "<existing_id>!" wipe a
+        # real library's collection before returning 404.
+        try:
+            registry.delete(library_id)
+        except ValueError as e:
+            raise HTTPException(404, str(e)) from None
         collection = registry.collection_for(library_id)
         store = Store(config, collection=collection, backend=_get_backend())
         try:
             store.drop()
         except Exception as e:  # noqa: BLE001
             log.warning("Dropping collection during delete_library failed: %s", e)
-        try:
-            registry.delete(library_id)
-        except ValueError as e:
-            raise HTTPException(404, str(e))
         return registry.list()
 
     @app.exception_handler(HTTPException)

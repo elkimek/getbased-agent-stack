@@ -100,7 +100,7 @@ def emit_claude_code(resolver: Callable[[str], "str | None"] = shutil.which) -> 
     cmd = _resolve_mcp_binary(resolver)
     payload = _json_block(cmd)
     banner = (
-        "// Paste into ~/.claude/settings.json (user scope) or <project>/.mcp.json\n"
+        "// Paste into ~/.claude.json (user scope) or <project>/.mcp.json\n"
         "// (project scope). Merge with existing mcpServers if present.\n"
     )
     banner = _prepend_warning(banner, _resolver_warning(cmd))

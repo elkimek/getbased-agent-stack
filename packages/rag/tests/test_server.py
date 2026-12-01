@@ -856,3 +856,150 @@ def test_500_errors_dont_leak_exception_details(client: TestClient, auth: dict, 
     assert "secret internal detail" not in body_text
     assert "/home/user/secrets.txt" not in body_text
     assert "see server logs" in body_text
+
+
+def test_root_and_info_report_package_version(client: TestClient, auth: dict) -> None:
+    from lens import __version__
+
+    assert client.get("/").json()["version"] == __version__
+    assert client.get("/info", headers=auth).json()["version"] == __version__
+
+
+def test_models_has_no_duplicate_minilm_alias(client: TestClient, auth: dict) -> None:
+    models = client.get("/models", headers=auth).json()["models"]
+    ids = [m["id"] for m in models]
+    assert "sentence-transformers/all-MiniLM-L6-v2" in ids
+    assert "all-MiniLM-L6-v2" not in ids
+
+
+def test_store_ensure_collection_raises_on_dim_mismatch(config) -> None:
+    import pytest
+    from lens.store import QdrantBackend, Store
+
+    backend = QdrantBackend(config)
+    store = Store(config, collection="dim_mismatch_test", backend=backend)
+    store.ensure_collection(384)
+    with pytest.raises(RuntimeError, match="has dim 384, but embedder produces 768"):
+        store.ensure_collection(768)
+
+
+def test_chunk_text_terminates_when_overlap_exceeds_min_size() -> None:
+    import pytest
+    from lens.store import chunk_text
+
+    text = ("word " * 100).strip()
+    chunks = chunk_text(text, max_size=100, overlap=80, min_size=50)
+    assert len(chunks) >= 2
+    with pytest.raises(ValueError, match="positive"):
+        chunk_text(text, max_size=0)
+
+
+def test_query_enforces_max_response_bytes(client: TestClient, auth: dict, config) -> None:
+    config.max_response_bytes = 500
+    big_chunk = "vitamin D " + ("a" * 300)
+    _seed_active_library(config, {
+        "a.md": [big_chunk, big_chunk + " 2", big_chunk + " 3"],
+    })
+    r = client.post(
+        "/query",
+        json={"version": 1, "query": big_chunk, "top_k": 5},
+        headers=auth,
+    )
+    assert r.status_code == 200
+    assert len(r.content) <= 500
+    assert len(r.json()["chunks"]) >= 1
+
+
+def test_delete_nonexistent_crafted_id_does_not_drop_real_collection(
+    client: TestClient, auth: dict, config
+) -> None:
+    """Deleting '<valid_id>!' must 404 without dropping lib_<valid_id>."""
+    _seed_active_library(config, {"keep.md": ["important research content here"]})
+    state = client.get("/libraries", headers=auth).json()
+    real_id = state["activeId"]
+
+    r = client.delete(f"/libraries/{real_id}!", headers=auth)
+    assert r.status_code == 404
+
+    stats = client.get("/stats", headers=auth).json()
+    assert stats["total_chunks"] == 1
+    assert stats["documents"][0]["source"] == "keep.md"
+
+
+def test_rename_rejects_duplicate_and_whitespace_names(
+    client: TestClient, auth: dict
+) -> None:
+    r1 = client.post("/libraries", json={"name": "First"}, headers=auth)
+    r2 = client.post("/libraries", json={"name": "Second"}, headers=auth)
+    id2 = r2.json()["library"]["id"]
+    assert r1.status_code == 200 and r2.status_code == 200
+
+    dup = client.patch(f"/libraries/{id2}", json={"name": "first"}, headers=auth)
+    assert dup.status_code == 409
+
+    blank = client.patch(f"/libraries/{id2}", json={"name": "   "}, headers=auth)
+    assert blank.status_code == 400
+
+
+def test_api_key_rotation_on_disk_takes_effect_without_restart(
+    client: TestClient, auth: dict, config
+) -> None:
+    assert client.get("/stats", headers=auth).status_code == 200
+    config.api_key_file.write_text("rotated-secret-key\n")
+    assert client.get("/stats", headers=auth).status_code == 401
+    assert (
+        client.get("/stats", headers={"Authorization": "Bearer rotated-secret-key"}).status_code
+        == 200
+    )
+
+
+def test_safe_extract_zip_blocks_zip_bomb_and_symlinks(tmp_path, monkeypatch) -> None:
+    import stat as _stat
+    import zipfile
+    import pytest
+    from lens import ingest as ingest_mod
+
+    # Oversized archive rejected before full extraction
+    monkeypatch.setattr(ingest_mod, "MAX_ZIP_EXTRACT_BYTES", 64)
+    bomb_zip = tmp_path / "bomb.zip"
+    with zipfile.ZipFile(bomb_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("big.txt", b"A" * 256)
+    with pytest.raises(RuntimeError, match="uncompressed cap"):
+        ingest_mod._safe_extract_zip(bomb_zip, tmp_path / "out_bomb")
+
+    # Symlink entry rejected
+    sym_zip = tmp_path / "symlink.zip"
+    with zipfile.ZipFile(sym_zip, "w") as zf:
+        zi = zipfile.ZipInfo("link.txt")
+        zi.create_system = 3
+        zi.external_attr = (_stat.S_IFLNK | 0o777) << 16
+        zf.writestr(zi, "/etc/passwd")
+    with pytest.raises(RuntimeError, match="symlink"):
+        ingest_mod._safe_extract_zip(sym_zip, tmp_path / "out_sym")
+
+
+def test_ingest_handles_uppercase_zip_and_duplicate_basenames(
+    client: TestClient, auth: dict
+) -> None:
+    import io
+    import zipfile
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("inside.md", "Inside uppercase zip archive content " * 5)
+
+    r = client.post(
+        "/ingest",
+        headers=auth,
+        files=[
+            ("files", ("ARCHIVE.ZIP", buf.getvalue(), "application/zip")),
+            ("files", ("notes.md", b"First notes file content " * 5, "text/markdown")),
+            ("files", ("notes.md", b"Second notes file content " * 5, "text/markdown")),
+        ],
+    )
+    assert r.status_code == 200, r.text
+    stats = client.get("/stats", headers=auth).json()
+    sources = {d["source"] for d in stats["documents"]}
+    assert "notes.md" in sources
+    assert "notes_2.md" in sources
+    assert any(s.endswith("inside.md") for s in sources)

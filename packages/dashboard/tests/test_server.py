@@ -189,6 +189,24 @@ def test_static_assets_served(client: TestClient) -> None:
     assert "THEME_DEFAULT_ACCENTS" in r.text
     assert "color-mix(in srgb, ${accent} 14%, transparent)" in r.text
 
+    # Frontend regression guards:
+    # 1. Banner shows `lens serve`, not nonexistent `getbased-rag serve`.
+    index_html = client.get("/").text
+    assert "<code>lens serve</code>" in index_html
+    assert "getbased-rag serve" not in index_html
+
+    # 2. MCP tab exposes Codex CLI, wires secret handlers on refresh, and
+    #    reflects stack-managed env rather than stale GETBASED_TOKEN placeholders.
+    mcp_js = client.get("/tabs/mcp.js").text
+    assert 'id: "codex"' in mcp_js
+    assert "_wireEnvSecretHandlers(body)" in mcp_js
+    assert "GETBASED_AGENT_CONTEXT_KEY" in mcp_js
+    assert "GETBASED_TOKEN</code> placeholder" not in mcp_js
+
+    # 3. Confirmation modal does not bind Enter globally to confirm(true).
+    modals_js = client.get("/modals.js").text
+    assert 'e.key === "Enter") cleanup(true)' not in modals_js
+
 
 # ─── Key-file resolution with legacy fallback ──────────────────────────
 

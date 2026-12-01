@@ -23,6 +23,7 @@ dependencies = [
     # which do not consume this workspace's uv.lock.
     "certifi>=2026.10.18",
     "filelock>=4.2.12",
+    "opentelemetry-api>=1.45.2",
     "setuptools>=84.2.1",
 ]
 
@@ -58,3 +59,4 @@ where = ["src"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra -q"
+asyncio_default_fixture_loop_scope = "function"

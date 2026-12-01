@@ -75,8 +75,13 @@ class Store:
         """Create the collection if it doesn't exist."""
         from qdrant_client.models import Distance, VectorParams
 
+        existing = None
         try:
             existing = self._client().get_collection(self._collection)
+        except Exception:
+            existing = None  # collection doesn't exist; create below
+
+        if existing is not None:
             existing_dim = existing.config.params.vectors.size
             if existing_dim != dim:
                 raise RuntimeError(
@@ -84,8 +89,6 @@ class Store:
                     f"but embedder produces {dim}. Delete and re-ingest."
                 )
             return
-        except Exception:
-            pass  # collection doesn't exist; create below
 
         self._client().create_collection(
             collection_name=self._collection,
@@ -264,6 +267,10 @@ def chunk_text(text: str, max_size: int = 800, overlap: int = 50, min_size: int 
     """Split text into chunks of roughly max_size chars with overlap.
     Tries to break on sentence boundaries when possible.
     """
+    if max_size <= 0:
+        raise ValueError("max_size must be positive")
+    overlap = max(0, min(overlap, max_size - 1))
+
     if len(text) <= max_size:
         return [text] if len(text) >= min_size else []
 
@@ -281,5 +288,7 @@ def chunk_text(text: str, max_size: int = 800, overlap: int = 50, min_size: int 
         chunk = text[pos:end].strip()
         if len(chunk) >= min_size:
             chunks.append(chunk)
-        pos = end - overlap if end < len(text) else end
+        # Always advance by at least 1 char even if a caller sets
+        # overlap >= min_size, preventing an infinite loop.
+        pos = max(pos + 1, end - overlap) if end < len(text) else end
     return chunks

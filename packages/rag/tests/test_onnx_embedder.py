@@ -234,3 +234,22 @@ def test_detect_max_len_name_heuristic_for_bge_m3(tmp_path: Path) -> None:
     assert e_bge._detect_max_len(tmp_path) == 8192
     e_mini = OnnxEmbedder(model_name="sentence-transformers/all-MiniLM-L6-v2")
     assert e_mini._detect_max_len(tmp_path) == 512
+
+
+def test_default_model_dimension_and_info_do_not_trigger_load(monkeypatch) -> None:
+    """GET /info calls embedder.info() -> dimension(). For the default
+    fully-qualified MiniLM model, dimension() must hit _MODEL_DIMS without
+    downloading or loading weights."""
+    from lens.embedder import LocalEmbedder
+
+    for cls in (OnnxEmbedder, LocalEmbedder):
+        emb = cls(model_name="sentence-transformers/all-MiniLM-L6-v2")
+        monkeypatch.setattr(
+            emb,
+            "_load",
+            lambda: (_ for _ in ()).throw(AssertionError("_load() should not run on cold info()")),
+        )
+        assert emb.dimension() == 384
+        info = emb.info()
+        assert info["dimension"] == 384
+        assert info["loaded"] is False

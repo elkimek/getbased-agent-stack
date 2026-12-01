@@ -143,7 +143,7 @@ Every setting is an environment variable. Defaults in parentheses.
 | `LENS_EMBEDDING_MODEL` (`sentence-transformers/all-MiniLM-L6-v2`) | Default model for new libraries (overridable per library) |
 | `LENS_SIMILARITY_FLOOR` (`0.55`) | Minimum cosine score for a returned chunk |
 | `LENS_ONNX_PROVIDER` (auto) | `cuda` \| `rocm` \| `openvino` \| `coreml` \| `cpu` |
-| `LENS_RERANKER` (`false`) | Enable reranking of top candidates |
+| `LENS_RERANKER` (`false`) | Reserved flag surfaced in `/info` (reranking stage is not yet implemented) |
 | `LENS_MAX_INGEST_BYTES` (`268435456` — 256 MB) | Cap on a single ingest upload's total size |
 | `LENS_CHUNK_MAX_SIZE` (`800`) | Max chunk size in characters |
 | `LENS_CORS_ORIGINS` (empty) | Comma-separated extra CORS origins to allow, in addition to the PWA + loopback defaults |

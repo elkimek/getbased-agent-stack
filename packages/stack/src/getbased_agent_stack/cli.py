@@ -308,7 +308,11 @@ def cmd_set(args: argparse.Namespace) -> int:
     key, _, value = args.assignment.partition("=")
     key = key.strip()
     value = value.strip()
-    path = env_file.set_env_var(key, value)
+    try:
+        path = env_file.set_env_var(key, value)
+    except ValueError as e:
+        print(f"Invalid assignment: {e}", file=sys.stderr)
+        return 2
     print(f"{key} updated in {path}")
     # If rag/dashboard are running, they'll pick up the change on next
     # restart — remind the user.
@@ -349,6 +353,9 @@ def _decode_setup_payload(setup: str) -> "dict[str, str]":
         raise ValueError("setup payload is missing contextKey")
     if not gateway.startswith(("https://", "http://")):
         raise ValueError("gateway must be an http(s) URL")
+    for field_name, field_val in (("token", token), ("contextKey", context_key), ("gateway", gateway)):
+        if any(ch in field_val for ch in ("\n", "\r", "\x00")):
+            raise ValueError(f"setup payload {field_name} contains invalid control characters")
     return {"token": token, "context_key": context_key, "gateway": gateway}
 
 
@@ -452,10 +459,7 @@ def cmd_connect(args: argparse.Namespace) -> int:
             print("✓ Connection test passed")
         else:
             print("• Connection test skipped/failed; run `hermes mcp test getbased` after restarting Hermes.")
-        if not args.no_restart:
-            _maybe_restart_hermes_gateway(hermes, no_restart=args.no_restart)
-        else:
-            _maybe_restart_hermes_gateway(hermes, no_restart=True)
+        _maybe_restart_hermes_gateway(hermes, no_restart=args.no_restart)
         print("Done. Ask Hermes: “Read my getbased profile.”")
         return 0
 

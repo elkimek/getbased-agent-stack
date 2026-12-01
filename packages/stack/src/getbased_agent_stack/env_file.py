@@ -82,6 +82,8 @@ def write_env_file(
         # is a programming bug upstream, fail loud.
         if not k or not all(c.isalnum() or c == "_" for c in k):
             raise ValueError(f"invalid env key: {k!r}")
+        if not isinstance(v, str) or any(ch in v for ch in ("\n", "\r", "\x00")):
+            raise ValueError(f"invalid env value for {k!r}: must not contain newlines or NUL bytes")
         lines.append(f"{k}={v}\n")
     # mkstemp creates an exclusive, private file before any secrets are
     # written. Replace atomically so readers never see a partial update,

@@ -5,6 +5,11 @@ After=network.target
 
 [Service]
 Type=exec
+# Default cache + data dirs inside the writable ReadWritePaths tree so
+# ProtectHome=read-only never blocks HuggingFace/ONNX model downloads on a
+# fresh install. Placed before EnvironmentFile= so user overrides still win.
+Environment=LENS_DATA_DIR=%h/.local/share/getbased/lens
+Environment=HF_HOME=%h/.local/share/getbased/lens/hf-cache
 # Shared env file written by `getbased-stack init` — carries GETBASED_TOKEN,
 # LENS_API_KEY_FILE, LENS_URL (and the GETBASED_STACK_MANAGED=1 opt-in
 # flag, which must be set for the Python env loader to pick up this file).

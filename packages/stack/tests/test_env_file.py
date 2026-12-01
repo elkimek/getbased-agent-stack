@@ -115,6 +115,12 @@ def test_write_rejects_invalid_keys(tmp_env_path):
         env_file.write_env_file({"": "x"}, path=tmp_env_path)
 
 
+@pytest.mark.parametrize("bad_val", ["ok\nLENS_HOST=0.0.0.0", "ok\rbad", "ok\x00bad"])
+def test_write_rejects_newline_and_nul_values(tmp_env_path, bad_val):
+    with pytest.raises(ValueError, match="invalid env value"):
+        env_file.write_env_file({"GETBASED_TOKEN": bad_val}, path=tmp_env_path)
+
+
 def test_roundtrip(tmp_env_path):
     data = {"A": "1", "B": "has spaces", "C": "path/with/slashes"}
     env_file.write_env_file(data, path=tmp_env_path)

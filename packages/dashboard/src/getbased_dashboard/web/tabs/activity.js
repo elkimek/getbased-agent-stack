@@ -9,6 +9,26 @@ import { authed } from "../app.js";
 import { showConfirm, showAlert } from "../modals.js";
 
 let _refreshTimer = null;
+let _activeRoot = null;
+let _visibilityWired = false;
+
+function _stopPolling() {
+  if (_refreshTimer) {
+    clearInterval(_refreshTimer);
+    _refreshTimer = null;
+  }
+}
+
+function _startPolling(root) {
+  _stopPolling();
+  _refreshTimer = setInterval(() => {
+    if (document.hidden || root.hidden) {
+      _stopPolling();
+      return;
+    }
+    load(root);
+  }, 10_000);
+}
 
 function _errMessage(body, status, statusText) {
   const raw = (body && (body.error ?? body.detail)) ?? `HTTP ${status}`;
@@ -148,13 +168,21 @@ async function load(root) {
 }
 
 export async function render(root) {
+  _activeRoot = root;
   root.innerHTML = '<p class="dim">Loading…</p>';
   await load(root);
 
-  // Start / restart the auto-refresh poll. Cleared on tab switch via
-  // visibilitychange below.
-  if (_refreshTimer) clearInterval(_refreshTimer);
-  _refreshTimer = setInterval(() => {
-    if (!document.hidden && !root.hidden) load(root);
-  }, 10_000);
+  if (!_visibilityWired) {
+    _visibilityWired = true;
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden || !_activeRoot || _activeRoot.hidden) {
+        _stopPolling();
+      } else {
+        load(_activeRoot);
+        _startPolling(_activeRoot);
+      }
+    });
+  }
+
+  _startPolling(root);
 }

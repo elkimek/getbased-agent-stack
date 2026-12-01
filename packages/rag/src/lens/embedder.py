@@ -68,7 +68,9 @@ class Embedder(ABC):
 # ── Known model dimensions ────────────────────────────────────────
 
 _MODEL_DIMS: dict[str, int] = {
+    "sentence-transformers/all-MiniLM-L6-v2": 384,
     "all-MiniLM-L6-v2": 384,
+    "sentence-transformers/all-MiniLM-L12-v2": 384,
     "all-MiniLM-L12-v2": 384,
     "BAAI/bge-m3": 1024,
     "BAAI/bge-small-en-v1.5": 384,
@@ -528,22 +530,29 @@ class LocalEmbedder(Embedder):
     """
 
     def __init__(self, model_name: str = "all-MiniLM-L6-v2"):
+        import threading
+
         self._model_name = model_name
         self._model = None
         self._dim: int | None = None
+        self._load_lock = threading.Lock()
 
     # lazy init --------------------------------------------------------
 
     def _load(self) -> None:
         if self._model is not None:
             return
-        from sentence_transformers import SentenceTransformer
+        with self._load_lock:
+            if self._model is not None:
+                return
+            from sentence_transformers import SentenceTransformer
 
-        log.info("Loading embedding model: %s …", self._model_name)
-        self._model = SentenceTransformer(self._model_name)
-        self._model.eval()
-        self._dim = self._model.get_embedding_dimension()
-        log.info("Model ready (dim=%d)", self._dim)
+            log.info("Loading embedding model: %s …", self._model_name)
+            model = SentenceTransformer(self._model_name)
+            model.eval()
+            self._dim = model.get_embedding_dimension()
+            self._model = model
+            log.info("Model ready (dim=%d)", self._dim)
 
     # public API -------------------------------------------------------
 

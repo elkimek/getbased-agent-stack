@@ -107,9 +107,9 @@ async def _proxy_json(
         raise HTTPException(
             status_code=502,
             detail=f"rag server not reachable at {cfg.lens_url}",
-        )
+        ) from None
     except httpx.RequestError as e:
-        raise HTTPException(status_code=502, detail=f"rag request failed: {e}")
+        raise HTTPException(status_code=502, detail=f"rag request failed: {e}") from None
     if r.status_code >= 400:
         # Bubble rag's error body (already JSON with an `error` key per
         # rag's exception handler) with its status code.
@@ -237,6 +237,14 @@ def register(app: FastAPI) -> None:
                 if not safe_name or safe_name in (".", ".."):
                     continue
                 dest = tmp_path / safe_name
+                if dest.exists():
+                    stem = Path(safe_name).stem
+                    suffix = Path(safe_name).suffix
+                    counter = 2
+                    while dest.exists():
+                        safe_name = f"{stem}_{counter}{suffix}"
+                        dest = tmp_path / safe_name
+                        counter += 1
                 with dest.open("wb") as out:
                     while True:
                         chunk = await upload.read(_STREAM_CHUNK)
@@ -384,11 +392,11 @@ def register(app: FastAPI) -> None:
                     raise HTTPException(
                         status_code=502,
                         detail=f"rag server not reachable at {cfg.lens_url}",
-                    )
+                    ) from None
                 except httpx.RequestError as e:
                     raise HTTPException(
                         status_code=502, detail=f"ingest request failed: {e}"
-                    )
+                    ) from None
             finally:
                 for fh in fhs:
                     with suppress(Exception):
