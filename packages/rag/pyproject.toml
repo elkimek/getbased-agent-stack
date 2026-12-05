@@ -21,7 +21,7 @@ dependencies = [
     "python-multipart>=0.0.34",
     # Security floors for transitive dependencies also apply to PyPI installs,
     # which do not consume this workspace's uv.lock.
-    "certifi>=2026.10.18",
+    "certifi>=2026.11.20",
     "filelock>=4.2.12",
     "opentelemetry-api>=1.45.2",
     "setuptools>=84.2.1",
