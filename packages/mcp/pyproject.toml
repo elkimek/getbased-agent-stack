@@ -13,7 +13,7 @@ dependencies = [
     # MCP 2 removed mcp.server.fastmcp; keep the v1 SDK until this adapter migrates.
     "mcp>=1.30.0,<2",
     "httpx>=0.27",
-    "cryptography>=50.0.2",
+    "cryptography>=51.0.0",
     # Keep HTTP certificate trust data above the known vulnerable releases.
     "certifi>=2026.10.18",
 ]
