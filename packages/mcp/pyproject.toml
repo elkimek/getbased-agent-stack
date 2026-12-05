@@ -15,7 +15,7 @@ dependencies = [
     "httpx>=0.27",
     "cryptography>=50.0.2",
     # Keep HTTP certificate trust data above the known vulnerable releases.
-    "certifi>=2026.10.18",
+    "certifi>=2026.11.20",
 ]
 
 [project.optional-dependencies]
