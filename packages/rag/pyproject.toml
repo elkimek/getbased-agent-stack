@@ -28,7 +28,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-pdf = ["pypdf>=6.21.4"]
+pdf = ["pypdf>=7.2.0"]
 docx = ["python-docx>=1.0"]
 # ONNX acceleration. `full` now includes it by default — the install
 # is small (~200 MB vs the old ~2 GB) because we load pre-exported
@@ -42,7 +42,7 @@ docx = ["python-docx>=1.0"]
 # already in core gets you the default LocalEmbedder path — ~2-3x
 # slower than ONNX but zero extra config.
 full = [
-    "pypdf>=6.21.4",
+    "pypdf>=7.2.0",
     "python-docx>=1.0",
     "onnxruntime>=1.32.0",
     "huggingface-hub>=2.3.0",
